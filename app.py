@@ -1,108 +1,127 @@
 #!/usr/bin/env python3
-"""XraySubProxy laboratory: fixed loopback HTTP forwarding. Not a VPN client."""
-import argparse, http.client, json, signal, threading, time
+"""Local subscription gateway dashboard. Xray-core handles all client traffic."""
+import argparse
+import json
+import shutil
+import signal
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-INDEX = Path(__file__).with_name("index.html").read_bytes()
-lock = threading.Lock()
-metrics = {"requests": 0, "success": 0, "errors": 0, "last_ms": None}
+from gateway import ImportErrorSafe
+from service import Service
+from lan_preview import validate_bind
 
-class LocalHandler(BaseHTTPRequestHandler):
-    server_version = "XraySubProxyLab/0.1"
+INDEX = Path(__file__).with_name('index.html').read_bytes()
+
+
+class Panel(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
-    def send_bytes(self, code, data, mime="application/json"):
+
+    def send_data(self, code, data, mime='application/json'):
         self.send_response(code)
-        self.send_header("Content-Type", mime)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
+        for key, value in {
+            'Content-Type': mime, 'Content-Length': str(len(data)), 'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+            'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+        }.items():
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(data)
-    def send_json(self, code, value):
-        self.send_bytes(code, json.dumps(value).encode())
-    def local_host(self):
-        return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
-    def denied(self, code=403):
-        self.send_json(code, {"error": "LOCAL_LAB_ONLY"})
-    def do_CONNECT(self):
-        self.denied()
+
+    def respond(self, code, value):
+        self.send_data(code, json.dumps(value).encode())
+
+    def authorized(self):
+        return (self.client_address[0] == '127.0.0.1'
+                and self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
+                and self.headers.get('Origin') in (None, f'http://127.0.0.1:{self.server.server_port}')
+                and self.headers.get('Sec-Fetch-Site') in (None, 'same-origin', 'none'))
+
+    def do_GET(self):
+        if not self.authorized():
+            return self.respond(403, {'error': 'Local dashboard only'})
+        if self.path == '/':
+            return self.send_data(200, INDEX, 'text/html; charset=utf-8')
+        if self.path == '/api/credentials':
+            with self.server.gateway.gateway.lock:
+                return self.respond(200, {'password': self.server.gateway.gateway.password})
+        if self.path == '/api/status':
+            with self.server.gateway.gateway.lock:
+                return self.respond(200, self.server.gateway.status())
+        return self.respond(404, {'error': 'Not found'})
+
     def do_POST(self):
-        self.denied(405)
-
-class Target(LocalHandler):
-    def do_GET(self):
-        if not self.local_host() or self.path != "/fixture":
-            return self.denied()
-        self.send_json(200, {"source": "fixture-backend", "message": "Hello from the local test service"})
-
-class Panel(LocalHandler):
-    def do_GET(self):
-        if not self.local_host() or self.path not in {"/", "/api/status", "/api/probe"}:
-            return self.denied()
-        if self.headers.get("Origin") not in {None, f"http://127.0.0.1:{self.server.server_port}"}:
-            return self.denied()
-        if self.path == "/":
-            return self.send_bytes(200, INDEX, "text/html; charset=utf-8")
-        if self.path == "/api/status":
-            with lock:
-                value = dict(metrics)
-            return self.send_json(200, {"mode": "LOOPBACK_LAB", **value})
-        t = time.monotonic()
-        conn = None
-        ok = False
-        result = {}
+        if not self.authorized() or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}':
+            return self.respond(403, {'error': 'Local dashboard only'})
+        if self.path == '/api/refresh':
+            try:
+                return self.respond(200, self.server.gateway.refresh())
+            except ImportErrorSafe as exc:
+                return self.respond(400, {'error': str(exc)})
+        if self.path != '/api/import':
+            return self.respond(404, {'error': 'Not found'})
         try:
-            # Destination is immutable and loopback-only. User input is never
-            # forwarded or used as a hostname, port, method or path.
-            conn = http.client.HTTPConnection("127.0.0.1", self.server.backend_port, timeout=1)
-            conn.request("GET", "/fixture")
-            response = conn.getresponse()
-            body = response.read(4097)
-            if response.status != 200 or len(body) > 4096:
-                raise RuntimeError("fixture unavailable")
-            result = json.loads(body)
-            if result.get("source") != "fixture-backend":
-                raise RuntimeError("fixture mismatch")
-            ok = True
-        except (OSError, ValueError, RuntimeError, http.client.HTTPException):
-            result = {"error": "FIXTURE_UNAVAILABLE"}
-        finally:
-            if conn is not None:
-                conn.close()
-        ms = round((time.monotonic()-t)*1000, 2)
-        with lock:
-            metrics["requests"] += 1
-            metrics["success" if ok else "errors"] += 1
-            metrics["last_ms"] = ms
-        self.send_json(200 if ok else 502, {**result, "via": "loopback-proxy", "latency_ms": ms})
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 4096 or self.headers.get('Content-Type') != 'application/json':
+                return self.respond(400, {'error': 'Invalid request'})
+            url = json.loads(self.rfile.read(size))['url']
+            if not isinstance(url, str):
+                raise ValueError('invalid URL')
+            result = self.server.gateway.import_url(url)
+        except (ValueError, KeyError, ImportErrorSafe) as exc:
+            return self.respond(400, {'error': str(exc) if isinstance(exc, ImportErrorSafe) else 'Invalid subscription URL'})
+        return self.respond(200, result)
+
+    def do_CONNECT(self):
+        self.respond(405, {'error': 'Not a forward proxy'})
+
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=0)
-    parser.add_argument("--seconds", type=int, default=1800)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bind', default='127.0.0.1', help='Private LAN IP for client SOCKS listeners; default loopback')
+    parser.add_argument('--subnet', help='Explicit /24 or narrower private subnet, required with --bind')
+    parser.add_argument('--port', type=int, default=50870, help='Local dashboard port')
+    parser.add_argument('--base-port', type=int, default=11080, help='First location SOCKS port')
+    parser.add_argument('--xray', default='xray', help='Path to official Xray-core binary')
+    parser.add_argument('--state-dir', default='~/.local/share/xraysubproxy', help='Private directory for saved subscription and credentials')
+    parser.add_argument('--refresh-minutes', type=int, default=30, help='Automatic subscription refresh interval')
     args = parser.parse_args()
-    if not (0 <= args.port <= 65535 and 5 <= args.seconds <= 3600):
-        parser.error("port 0-65535; duration 5-3600 seconds")
-    backend = ThreadingHTTPServer(("127.0.0.1", 0), Target)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Panel)
-    server.backend_port = backend.server_port
-    backend.daemon_threads = server.daemon_threads = True
-    workers = [threading.Thread(target=s.serve_forever, daemon=True) for s in (backend, server)]
-    for worker in workers:
-        worker.start()
-    stop = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
-    signal.signal(signal.SIGINT, lambda *_: stop.set())
-    print(json.dumps({"url": f"http://127.0.0.1:{server.server_port}/", "backend_port": backend.server_port, "ttl_seconds": args.seconds}), flush=True)
+    if args.bind != '127.0.0.1':
+        try:
+            validate_bind(args.bind, args.subnet or '')
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif args.subnet:
+        parser.error('--subnet requires --bind')
+    if not (0 <= args.port <= 65535 and 1024 <= args.base_port <= 65535 - 48):
+        parser.error('Invalid dashboard or SOCKS port range')
+    if not 5 <= args.refresh_minutes <= 1440:
+        parser.error('Refresh interval must be 5-1440 minutes')
+    binary = shutil.which(args.xray)
+    if not binary:
+        parser.error('Xray-core binary not found; install it from https://github.com/XTLS/Xray-core/releases')
     try:
-        stop.wait(args.seconds)
+        gateway = Service(args.bind, args.base_port, binary, args.state_dir)
+        gateway.restore()
+    except (ValueError, OSError, ImportErrorSafe) as exc:
+        parser.error(str(exc))
+    server = ThreadingHTTPServer(('127.0.0.1', args.port), Panel)
+    server.gateway = gateway
+    stop = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=gateway.run_refresh_loop, args=(stop, args.refresh_minutes), daemon=True).start()
+    print(f'Dashboard: http://127.0.0.1:{server.server_port}/', flush=True)
+    try:
+        stop.wait()
     finally:
-        for s in (server, backend):
-            s.shutdown()
-            s.server_close()
+        server.shutdown()
+        server.server_close()
+        gateway.stop()
 
-if __name__ == "__main__":
+
+if __name__ == '__main__':
     main()

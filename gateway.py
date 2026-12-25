@@ -1,0 +1,294 @@
+"""HTTPS subscription importer and shared, authenticated Xray SOCKS gateway."""
+import base64
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.parse
+from dataclasses import dataclass
+
+MAX_BYTES = 256 * 1024
+MAX_NODES = 48
+
+
+class ImportErrorSafe(ValueError):
+    """Error suitable for display without revealing subscription credentials."""
+
+
+def _base64(value):
+    return base64.b64decode(value + '=' * (-len(value) % 4), altchars=b'-_', validate=True)
+
+
+def _public(address):
+    return ipaddress.ip_address(address).is_global
+
+
+class PinnedHTTPS(http.client.HTTPSConnection):
+    def __init__(self, hostname, ip, timeout):
+        super().__init__(hostname, timeout=timeout, context=ssl.create_default_context())
+        self.ip = ip
+
+    def connect(self):
+        raw = socket.create_connection((self.ip, self.port), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+
+
+def fetch_subscription(url):
+    parsed = urllib.parse.urlsplit(url)
+    if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
+            or parsed.port not in (None, 443) or parsed.fragment or len(url) > 4096):
+        raise ImportErrorSafe('Use a standard HTTPS subscription URL without embedded credentials.')
+    try:
+        addresses = {info[4][0] for info in socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)}
+        if not addresses or not all(map(_public, addresses)):
+            raise ImportErrorSafe('Subscription host must resolve only to public IP addresses.')
+        for address in sorted(addresses)[:8]:
+            conn = PinnedHTTPS(parsed.hostname, address, 8)
+            try:
+                conn.request('GET', urllib.parse.urlunsplit(('', '', parsed.path or '/', parsed.query, '')),
+                             headers={'Accept-Encoding': 'identity', 'User-Agent': 'XraySubProxy/1'})
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise ImportErrorSafe(f'Subscription returned HTTP {response.status}. Redirects are not followed.')
+                if int(response.getheader('Content-Length', '0')) > MAX_BYTES:
+                    raise ImportErrorSafe('Subscription exceeds 256 KiB.')
+                body = response.read(MAX_BYTES + 1)
+                if len(body) > MAX_BYTES:
+                    raise ImportErrorSafe('Subscription exceeds 256 KiB.')
+                return body.decode('utf-8-sig')
+            except (OSError, http.client.HTTPException):
+                # Retry only connection/transport failures against another validated public IP.
+                pass
+            finally:
+                conn.close()
+        raise ImportErrorSafe('Could not securely fetch the subscription.')
+    except ImportErrorSafe:
+        raise
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise ImportErrorSafe('Could not securely fetch the subscription.') from exc
+
+
+
+def _query(parsed):
+    return {k.lower(): v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
+
+
+def _stream(query):
+    network = query.get('type', 'tcp').lower()
+    if network not in ('tcp', 'ws', 'grpc'):
+        raise ValueError('unsupported transport')
+    security = query.get('security', 'none').lower()
+    if security not in ('none', 'tls', 'reality'):
+        raise ValueError('unsupported security')
+    stream = {'network': network, 'security': security}
+    if network == 'ws':
+        stream['wsSettings'] = {'path': query.get('path') or '/', 'headers': {'Host': query['host']}} if query.get('host') else {'path': query.get('path') or '/'}
+    if network == 'grpc':
+        stream['grpcSettings'] = {'serviceName': query.get('servicename', '')}
+    if security == 'tls':
+        tls = {'serverName': query.get('sni') or query.get('server_name') or ''}
+        if query.get('alpn'):
+            tls['alpn'] = query['alpn'].split(',')
+        if query.get('fp'):
+            tls['fingerprint'] = query['fp']
+        stream['tlsSettings'] = tls
+    if security == 'reality':
+        if not query.get('pbk'):
+            raise ValueError('missing reality key')
+        stream['realitySettings'] = {'serverName': query.get('sni', ''), 'publicKey': query['pbk'],
+                                     'shortId': query.get('sid', ''), 'fingerprint': query.get('fp', 'chrome')}
+    if query.get('allowinsecure', '0') not in ('0', 'false', ''):
+        raise ValueError('insecure TLS is not supported')
+    return stream
+
+
+@dataclass
+class Node:
+    id: str
+    label: str
+    protocol: str
+    outbound: dict
+
+
+def parse_link(link):
+    parsed = urllib.parse.urlsplit(link.strip())
+    proto = parsed.scheme.lower()
+    if proto not in ('vless', 'vmess', 'trojan', 'ss'):
+        raise ValueError('unsupported protocol')
+    if proto == 'vmess':
+        data = json.loads(_base64(link.strip()[8:]).decode())
+        host, port = data['add'], int(data['port'])
+        query = {'type': data.get('net') or 'tcp', 'security': 'tls' if data.get('tls') == 'tls' else 'none',
+                 'sni': data.get('sni', ''), 'host': data.get('host', ''), 'path': data.get('path', '/'),
+                 'servicename': data.get('path', '') if data.get('net') == 'grpc' else ''}
+        secret = data['id']
+        label = data.get('ps') or host
+        if int(data.get('aid') or 0):
+            raise ValueError('legacy VMess alterId unsupported')
+        settings = {'address': host, 'port': port, 'id': secret, 'security': data.get('scy') or 'auto'}
+    elif proto == 'ss':
+        raw = parsed.netloc
+        if '@' not in raw:
+            raw = _base64(raw).decode()
+        auth, destination = raw.rsplit('@', 1)
+        if ':' not in auth:
+            auth = _base64(auth).decode()
+        method, secret = auth.split(':', 1)
+        loc = urllib.parse.urlsplit('ss://' + destination)
+        host, port = loc.hostname, loc.port
+        if method not in ('aes-128-gcm', 'aes-256-gcm', 'chacha20-poly1305', '2022-blake3-aes-128-gcm', '2022-blake3-aes-256-gcm'):
+            raise ValueError('unsupported cipher')
+        if parsed.query:
+            raise ValueError('plugins not supported')
+        label = urllib.parse.unquote(parsed.fragment) or host
+        settings = {'address': host, 'port': port, 'method': method, 'password': secret}
+        query = {}
+    else:
+        host, port = parsed.hostname, parsed.port
+        secret = urllib.parse.unquote(parsed.username or '')
+        query = _query(parsed)
+        label = urllib.parse.unquote(parsed.fragment) or host
+        if proto == 'vless':
+            if query.get('encryption', 'none') != 'none':
+                raise ValueError('unsupported encryption')
+            user = {'id': secret, 'encryption': 'none'}
+            if query.get('flow'):
+                user['flow'] = query['flow']
+            settings = {'address': host, 'port': port, **user}
+        else:
+            settings = {'address': host, 'port': port, 'password': secret}
+    if not host or not port or not 1 <= port <= 65535 or not secret or len(host) > 253 or len(secret) > 1024:
+        raise ValueError('invalid endpoint')
+    stream = _stream(query)
+    if proto == 'vless' and stream['security'] == 'none':
+        raise ValueError('unencrypted vless not supported')
+    if proto == 'trojan' and stream['security'] == 'none':
+        stream = _stream({**query, 'security': 'tls'})
+    if proto == 'ss' and stream['network'] != 'tcp':
+        raise ValueError('unsupported shadowsocks transport')
+    label = ''.join(c for c in label if c.isprintable())[:80] or host
+    return Node(hashlib.sha256(link.strip().encode()).hexdigest()[:12], label, proto,
+                {'protocol': 'shadowsocks' if proto == 'ss' else proto, 'settings': settings, 'streamSettings': stream})
+
+
+def parse_subscription(text):
+    text = text.strip()
+    if not text:
+        raise ImportErrorSafe('Subscription is empty.')
+    if not any(text.startswith(prefix) for prefix in ('vless://', 'vmess://', 'trojan://', 'ss://')):
+        try:
+            text = _base64(''.join(text.split())).decode('utf-8-sig')
+        except (ValueError, UnicodeError) as exc:
+            raise ImportErrorSafe('Expected a base64 or plain-text URI subscription.') from exc
+    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith('#')]
+    if len(lines) > 500:
+        raise ImportErrorSafe('Subscription contains too many entries.')
+    nodes, seen = [], set()
+    for line in lines:
+        try:
+            node = parse_link(line)
+        except (ValueError, KeyError, TypeError, IndexError, OverflowError):
+            continue
+        if node.id not in seen:
+            nodes.append(node)
+            seen.add(node.id)
+    if len(nodes) > MAX_NODES:
+        raise ImportErrorSafe(f'Subscription has more than {MAX_NODES} supported servers.')
+    if not nodes:
+        raise ImportErrorSafe('No supported servers found (VLESS, VMess, Trojan, Shadowsocks).')
+    return nodes, len(lines) - len(nodes)
+
+
+def build_config(nodes, bind, base_port, password):
+    inbounds, outbounds, rules = [], [], []
+    for i, node in enumerate(nodes):
+        tag = f'location-{i}'
+        inbounds.append({'tag': tag, 'listen': bind, 'port': base_port + i, 'protocol': 'socks',
+                         'settings': {'auth': 'password', 'users': [{'user': 'proxy', 'pass': password}], 'udp': False}})
+        outbounds.append({'tag': tag, **node.outbound})
+        rules.append({'type': 'field', 'inboundTag': [tag], 'outboundTag': tag})
+    return {'log': {'loglevel': 'warning'}, 'inbounds': inbounds, 'outbounds': outbounds,
+            'routing': {'domainStrategy': 'AsIs', 'rules': rules}}
+
+
+class Gateway:
+    def __init__(self, bind, base_port, xray):
+        self.bind, self.base_port, self.xray = bind, base_port, xray
+        self.password = os.urandom(24).hex()
+        self.nodes = []
+        self.skipped = 0
+        self.process = None
+        self.config_path = None
+        self.lock = threading.Lock()
+
+    def replace(self, text):
+        nodes, skipped = parse_subscription(text)
+        config = build_config(nodes, self.bind, self.base_port, self.password)
+        with self.lock:
+            # Stop the previous listener before binding the same ports. Restore it on failure.
+            old_nodes, old_skipped = self.nodes, self.skipped
+            self._stop()
+            try:
+                self._start(config)
+            except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+                if old_nodes:
+                    try:
+                        self._start(build_config(old_nodes, self.bind, self.base_port, self.password))
+                    except (OSError, subprocess.SubprocessError, RuntimeError):
+                        pass
+                raise ImportErrorSafe('Xray could not start. Check the binary and available ports.') from exc
+            self.nodes, self.skipped = nodes, skipped
+            return self.status()
+
+    def _start(self, config):
+        fd, path = tempfile.mkstemp(prefix='xraysubproxy-', suffix='.json')
+        self.config_path = path
+        try:
+            with os.fdopen(fd, 'w') as file:
+                json.dump(config, file)
+            check = subprocess.run([self.xray, 'run', '-test', '-config', path], capture_output=True, timeout=10)
+            if check.returncode:
+                raise RuntimeError('invalid config')
+            self.process = subprocess.Popen([self.xray, 'run', '-config', path], stdout=subprocess.DEVNULL,
+                                            stderr=subprocess.DEVNULL)
+            time.sleep(0.25)
+            if self.process.poll() is not None:
+                raise RuntimeError('xray exited')
+        except BaseException:
+            self._stop()
+            raise
+
+    def _stop(self):
+        if self.process is not None:
+            if self.process.poll() is None:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait()
+            self.process = None
+        if self.config_path:
+            os.unlink(self.config_path)
+            self.config_path = None
+
+    def stop(self):
+        with self.lock:
+            self._stop()
+
+    def status(self):
+        return {'running': self.process is not None and self.process.poll() is None,
+                'bind': self.bind, 'base_port': self.base_port, 'username': 'proxy',
+                'skipped': self.skipped, 'nodes': [{'id': n.id, 'label': n.label, 'protocol': n.protocol,
+                                                  'port': self.base_port + i} for i, n in enumerate(self.nodes)]}

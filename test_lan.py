@@ -8,7 +8,7 @@ import socket
 import threading
 import unittest
 from unittest.mock import patch
-import app
+import lab_app as app
 import lan_preview as lan
 
 class LanTests(unittest.TestCase):
@@ -50,7 +50,7 @@ class LanTests(unittest.TestCase):
     def test_page_and_status(self):
         code,body=self.request("/")
         self.assertEqual(code,200)
-        self.assertIn("Временная панель".encode(),body)
+        self.assertIn("Temporary panel".encode(),body)
         self.assertEqual(json.loads(self.request("/api/status")[1])["requests"],0)
 
     def test_concurrent_traffic(self):
