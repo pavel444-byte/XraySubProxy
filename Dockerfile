@@ -17,7 +17,7 @@ COPY --from=xray /usr/local/bin/xray /usr/local/bin/xray
 WORKDIR /app
 COPY app.py dashboard_auth.py sharing.py gateway.py service.py lan_preview.py lab_app.py lab_index.html index.html docker-entrypoint.py ./
 COPY cloud/style.css cloud/orbit.svg ./cloud/
-RUN groupadd -g 10001 gateway && useradd -u 10001 -g gateway -d /data gateway
+RUN chmod -R a+rX /app && groupadd -g 10001 gateway && useradd -u 10001 -g gateway -d /data gateway
 USER gateway
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 ENTRYPOINT ["python", "docker-entrypoint.py"]

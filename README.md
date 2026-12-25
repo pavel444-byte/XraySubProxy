@@ -7,7 +7,7 @@ A local Xray-core gateway for sharing an HTTPS subscription across devices. Past
 Linux host networking keeps each location on its own port without pre-publishing up to 48 ports. Docker Engine with the Compose plugin is required.
 
 1. Run `cp .env.example .env`. Each listener defaults to `127.0.0.1`. Set `GATEWAY_BIND` for SOCKS, `DASHBOARD_BIND` for administration and `SHARE_BIND` for the Caddy backends. Use a local IPv4 address or `0.0.0.0` for all IPv4 interfaces. No subnet setting is required. Restrict access with your firewall before enabling remote connections.
-2. Create private storage owned by your Linux user: `mkdir -m 700 data`. Set `HOST_UID` and `HOST_GID` in `.env` to the output of `id -u` and `id -g` (the example uses 1000). If `data` already exists, ensure it is owned by those IDs and has mode 700.
+2. Set `HOST_UID` and `HOST_GID` in `.env` to your unprivileged Linux user and group IDs (`id -u` and `id -g`). Compose creates `./data` if needed. Before the gateway starts, a one-time container sets this directory to mode 700 and assigns it to those IDs. Use a dedicated directory. Existing files are left untouched, so keep the same IDs when upgrading.
 3. `docker compose up -d --build`. Open `http://127.0.0.1:50870/` **on the server**, or forward it securely over SSH from your computer: `ssh -L 50870:127.0.0.1:50870 user@server`. Then open the same URL locally. Do not publish the dashboard via a reverse proxy.
 4. Paste your HTTPS subscription in the dashboard. Each location has a dedicated SOCKS5 port beginning at `BASE_PORT` (11080 by default), username `proxy`, and the password displayed in the dashboard. Multiple clients may use one port concurrently. Restrict those ports with a host firewall to your trusted subnet.
 
