@@ -15,6 +15,7 @@
         ><a href="#updates">Updates</a>
       </nav>
       <div class="badge" id="status">Connecting</div>
+      <button id="logout" class="secondary">Sign out</button>
     </header>
     <div id="notice" role="status"></div>
     <div id="warning" role="alert"></div>
@@ -275,6 +276,7 @@
             : {},
         );
         const data = await res.json();
+        if (res.status === 401) { location.replace('/'); throw Error('Sign-in required'); }
         if (!res.ok) throw Error(data.error);
         return data;
       }
@@ -598,6 +600,10 @@
         } catch (e) {
           notify(e.message);
         }
+      };
+      $('logout').onclick = async () => {
+        try { await api('logout', {}); location.replace('/'); }
+        catch (e) { notify(e.message); }
       };
       window.onhashchange = navigate;
       navigate();

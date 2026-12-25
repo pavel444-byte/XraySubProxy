@@ -13,6 +13,7 @@ from gateway import ImportErrorSafe
 from service import Service
 from sharing import Feed, FEED_PORT, WS_PORT
 from lan_preview import validate_bind
+from dashboard_auth import DashboardAuth, LOGIN_HTML
 
 ASSETS = {'/' + name: ((Path(__file__).parent / 'cloud' / name).read_bytes(), mime)
           for name, mime in [('style.css', 'text/css'), ('orbit.svg', 'image/svg+xml')]}
@@ -23,7 +24,7 @@ class Panel(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def send_data(self, code, data, mime='application/json'):
+    def send_data(self, code, data, mime='application/json', cookie=None):
         self.send_response(code)
         for key, value in {
             'Content-Type': mime, 'Content-Length': str(len(data)), 'Cache-Control': 'no-store',
@@ -31,11 +32,13 @@ class Panel(BaseHTTPRequestHandler):
             'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
         }.items():
             self.send_header(key, value)
+        if cookie is not None:
+            self.send_header('Set-Cookie', cookie)
         self.end_headers()
         self.wfile.write(data)
 
-    def respond(self, code, value):
-        self.send_data(code, json.dumps(value).encode())
+    def respond(self, code, value, cookie=None):
+        self.send_data(code, json.dumps(value).encode(), cookie=cookie)
 
     def authorized(self):
         return (self.client_address[0] == '127.0.0.1'
@@ -48,8 +51,11 @@ class Panel(BaseHTTPRequestHandler):
             return self.respond(403, {'error': 'Local dashboard only'})
         if self.path in ASSETS:
             return self.send_data(200, *ASSETS[self.path])
+        authenticated = self.server.auth.authenticated(self.headers.get('Cookie'))
         if self.path == '/':
-            return self.send_data(200, INDEX, 'text/html; charset=utf-8')
+            return self.send_data(200, INDEX if authenticated else LOGIN_HTML, 'text/html; charset=utf-8')
+        if not authenticated:
+            return self.respond(401, {'error': 'Dashboard sign-in required'})
         if self.path == '/api/credentials':
             with self.server.gateway.lock:
                 return self.respond(200, {'password': self.server.gateway.gateway.password})
@@ -63,6 +69,26 @@ class Panel(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized() or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}':
             return self.respond(403, {'error': 'Local dashboard only'})
+        if self.path == '/api/login':
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if not 0 < size <= 2048 or self.headers.get('Content-Type') != 'application/json':
+                    return self.respond(400, {'error': 'Invalid sign-in request'})
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict) or not isinstance(data.get('password'), str):
+                    raise ValueError
+            except (ValueError, UnicodeError):
+                return self.respond(400, {'error': 'Invalid sign-in request'})
+            code, token = self.server.auth.login(data['password'])
+            if code != 200:
+                return self.respond(code, {'error': 'Too many attempts. Wait one minute.' if code == 429 else 'Sign-in failed'})
+            self.server.auth.logout(self.headers.get('Cookie'))
+            return self.respond(200, {'ok': True}, cookie=self.server.auth.cookie(token))
+        if not self.server.auth.authenticated(self.headers.get('Cookie')):
+            return self.respond(401, {'error': 'Dashboard sign-in required'})
+        if self.path == '/api/logout':
+            self.server.auth.logout(self.headers.get('Cookie'))
+            return self.respond(200, {'ok': True}, cookie=self.server.auth.cookie())
         if self.path == '/api/refresh':
             try:
                 return self.respond(200, self.server.gateway.refresh())
@@ -131,11 +157,13 @@ def main():
         parser.error('Xray-core binary not found; install it from https://github.com/XTLS/Xray-core/releases')
     try:
         gateway = Service(args.bind, args.base_port, binary, args.state_dir, args.refresh_minutes, args.share_domain)
+        auth = DashboardAuth(args.state_dir)
         gateway.restore()
     except (ValueError, OSError, ImportErrorSafe) as exc:
         parser.error(str(exc))
     server = ThreadingHTTPServer(('127.0.0.1', args.port), Panel)
     server.gateway = gateway
+    server.auth = auth
     if args.share_domain:
         feed = ThreadingHTTPServer(('127.0.0.1', FEED_PORT), Feed)
         feed.gateway = gateway
@@ -146,6 +174,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=gateway.run_refresh_loop, args=(stop,), daemon=True).start()
     print(f'Dashboard: http://127.0.0.1:{server.server_port}/', flush=True)
+    print(f'Local dashboard password file: {auth.path}', flush=True)
     try:
         stop.wait()
     finally:
