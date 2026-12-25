@@ -53,23 +53,29 @@ def fetch_subscription(url):
         addresses = {info[4][0] for info in socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)}
         if not addresses or not all(map(_public, addresses)):
             raise ImportErrorSafe('Subscription host must resolve only to public IP addresses.')
-        conn = PinnedHTTPS(parsed.hostname, sorted(addresses)[0], 8)
-        try:
-            conn.request('GET', urllib.parse.urlunsplit(('', '', parsed.path or '/', parsed.query, '')),
-                         headers={'Accept-Encoding': 'identity', 'User-Agent': 'XraySubProxy/1'})
-            response = conn.getresponse()
-            if response.status != 200:
-                raise ImportErrorSafe(f'Subscription returned HTTP {response.status}. Redirects are not followed.')
-            if int(response.getheader('Content-Length', '0')) > MAX_BYTES:
-                raise ImportErrorSafe('Subscription exceeds 256 KiB.')
-            body = response.read(MAX_BYTES + 1)
-            if len(body) > MAX_BYTES:
-                raise ImportErrorSafe('Subscription exceeds 256 KiB.')
-            return body.decode('utf-8-sig')
-        finally:
-            conn.close()
-    except (OSError, ssl.SSLError, UnicodeError, http.client.HTTPException) as exc:
+        for address in sorted(addresses)[:8]:
+            conn = PinnedHTTPS(parsed.hostname, address, 8)
+            try:
+                conn.request('GET', urllib.parse.urlunsplit(('', '', parsed.path or '/', parsed.query, '')),
+                             headers={'Accept-Encoding': 'identity', 'User-Agent': 'XraySubProxy/1'})
+                response = conn.getresponse()
+                if response.status != 200:
+                    raise ImportErrorSafe(f'Subscription returned HTTP {response.status}. Redirects are not followed.')
+                if int(response.getheader('Content-Length', '0')) > MAX_BYTES:
+                    raise ImportErrorSafe('Subscription exceeds 256 KiB.')
+                body = response.read(MAX_BYTES + 1)
+                if len(body) > MAX_BYTES:
+                    raise ImportErrorSafe('Subscription exceeds 256 KiB.')
+                return body.decode('utf-8-sig')
+            except (OSError, http.client.HTTPException):
+                # Retry only connection/transport failures against another validated public IP.
+                pass
+            finally:
+                conn.close()
+        raise ImportErrorSafe('Could not securely fetch the subscription.')
+    except (OSError, UnicodeError, ValueError) as exc:
         raise ImportErrorSafe('Could not securely fetch the subscription.') from exc
+
 
 
 def _query(parsed):

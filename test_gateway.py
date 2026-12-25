@@ -58,6 +58,25 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(conn.call_args.args[:2], ('provider.example', '1.1.1.1'))
 
 
+    def test_public_address_fallback_without_redirects(self):
+        addresses = [(socket.AF_INET6, socket.SOCK_STREAM, 0, '', ('2001:4860:4860::8888', 443, 0, 0)),
+                     (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('8.8.8.8', 443))]
+        with patch('gateway.socket.getaddrinfo', return_value=addresses):
+            with patch('gateway.PinnedHTTPS') as conn:
+                first, second = conn.side_effect = [unittest.mock.MagicMock(), unittest.mock.MagicMock()]
+                first.request.side_effect = OSError('IPv6 unreachable')
+                second.getresponse.return_value.status = 200
+                second.getresponse.return_value.getheader.return_value = '4'
+                second.getresponse.return_value.read.return_value = b'test'
+                self.assertEqual(gateway.fetch_subscription('https://provider.example/sub'), 'test')
+                self.assertEqual([call.args[1] for call in conn.call_args_list],
+                                 ['2001:4860:4860::8888', '8.8.8.8'])
+                self.assertEqual(second.request.call_args.kwargs['headers']['Accept-Encoding'], 'identity')
+                first.close.assert_called_once()
+                second.close.assert_called_once()
+
+
+
 class DashboardTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
