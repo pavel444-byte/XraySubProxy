@@ -5,7 +5,7 @@ import ipaddress
 import signal
 import threading
 from http.server import ThreadingHTTPServer
-import app
+import lab_app as app
 
 PRIVATE = tuple(ipaddress.ip_network(s) for s in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"
@@ -34,8 +34,8 @@ class LanPanel(app.Panel):
             return self.denied()
         if self.path == "/" and self.local_host():
             html = app.INDEX.replace(
-                "Изолированный Mac loopback. Это тест HTTP-прокси, не VPN-выход. Внешние адреса, подписки, подключения из LAN и маршрутизация недоступны.".encode(),
-                "Временная панель в домашней сети. Тестовый HTTP-сервис остаётся на loopback. Интернет, VPN, подписки и внешние адреса недоступны.".encode())
+                "Loopback-only test for HTTP forwarding, not a VPN or subscription gateway. External destinations and LAN connections are unavailable.".encode(),
+                "Temporary panel on a home network. The test service remains on loopback; Internet, VPN, subscriptions and external destinations are unavailable.".encode())
             return self.send_bytes(200, html, "text/html; charset=utf-8")
         return super().do_GET()
 

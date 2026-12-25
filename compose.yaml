@@ -1,0 +1,21 @@
+services:
+  gateway:
+    build: .
+    restart: unless-stopped
+    network_mode: host
+    user: "${HOST_UID:-10001}:${HOST_GID:-10001}"
+    environment:
+      GATEWAY_BIND: ${GATEWAY_BIND:-127.0.0.1}
+      GATEWAY_SUBNET: ${GATEWAY_SUBNET:-}
+      BASE_PORT: ${BASE_PORT:-11080}
+      DASHBOARD_PORT: ${DASHBOARD_PORT:-50870}
+      REFRESH_MINUTES: ${REFRESH_MINUTES:-30}
+    volumes:
+      - ./data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL

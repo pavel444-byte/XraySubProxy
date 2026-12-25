@@ -1,6 +1,6 @@
 import http.client,json,subprocess,sys
 from pathlib import Path
-p=subprocess.Popen([sys.executable,str(Path(__file__).with_name("app.py")),"--seconds","15"],stdout=subprocess.PIPE,text=True)
+p=subprocess.Popen([sys.executable,str(Path(__file__).with_name("lab_app.py")),"--seconds","15"],stdout=subprocess.PIPE,text=True)
 try:
     info=json.loads(p.stdout.readline())
     port=int(info["url"].split(":")[-1].rstrip("/"))

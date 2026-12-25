@@ -1,23 +1,24 @@
-# XraySubProxy local laboratory
-Experimental fixed-destination HTTP forwarding. Not Xray, a VPN client, or a
-general-purpose forward proxy. It binds both listeners exclusively to 127.0.0.1;
-the target is a synthetic fixture. It accepts no subscription, external URL,
-arbitrary destination, CONNECT method, or device traffic. No credentials, DNS,
-routes, firewall, startup items, or third-party packages are configured.
+# XraySubProxy
 
-Run Python 3: python3 app.py --seconds 1800. The console prints the local URL.
-Open the URL on the Mac and click the test button. The process stops automatically,
-or press Ctrl-C. To test: python3 tests.py. The public Vercel demo is separate and
-does not control this lab.
+A local Xray-core gateway for sharing an HTTPS subscription across devices. Paste a provider subscription URL into the dashboard; each supported server becomes an **authenticated SOCKS5 endpoint on its own port**. Multiple clients can connect to the **same port and location concurrently**. Xray-core handles traffic directly; the Python dashboard is not on the data path.
 
-## Temporary LAN viewer
+## Run with Docker Compose
 
-The tested HTTP fixture can also be viewed from another computer on the same trusted home LAN. No real VPN, external relay, subscription import, account credentials, or forwarding to caller-controlled destinations is implemented.
+Linux host networking keeps each location on its own port without pre-publishing up to 48 ports. Docker Engine with the Compose plugin is required.
 
-Run `python3 lan_preview.py --bind <server-private-ip> --subnet <your-lan-subnet> --seconds 1800` on the host, substituting its actual local IP and matching /24 or narrower subnet. Open the printed local URL from a second computer. The fixture remains on loopback; a maximum of 16 active HTTP requests are accepted at once. The viewer always stops after the configured duration. Do not use port forwarding or expose this laboratory to the Internet.
+1. `cp .env.example .env` and set `GATEWAY_BIND` to your server's **private LAN IP**, and `GATEWAY_SUBNET` to its matching `/24` or narrower private subnet. If only the server itself needs SOCKS access, keep `GATEWAY_BIND=127.0.0.1` and leave `GATEWAY_SUBNET` empty. Never use `0.0.0.0` or a public IP.
+2. Create private storage owned by your Linux user: `mkdir -m 700 data`. Set `HOST_UID` and `HOST_GID` in `.env` to the output of `id -u` and `id -g` (the example uses 1000). If `data` already exists, ensure it is owned by those IDs and has mode 700.
+3. `docker compose up -d --build`. Open `http://127.0.0.1:50870/` **on the server**, or forward it securely over SSH from your computer: `ssh -L 50870:127.0.0.1:50870 user@server`. Then open the same URL locally. Do not publish the dashboard via a reverse proxy.
+4. Paste your HTTPS subscription in the dashboard. Each location has a dedicated SOCKS5 port beginning at `BASE_PORT` (11080 by default), username `proxy`, and the password displayed in the dashboard. Multiple clients may use one port concurrently. Restrict those ports with a host firewall to your trusted subnet.
 
-`python3 tests.py` checks the original proxy. `python3 test_lan.py` checks the LAN viewer, including 128 concurrent-fixture requests and rejection of arbitrary destinations.
+The Compose service restarts automatically, stores the subscription and shared password under `data/state.json`, and refreshes it every `REFRESH_MINUTES` (30 by default). The saved URL and server credentials are sensitive: protect and back up `data/` appropriately. A changed subscription restarts Xray and interrupts active sessions; a failed refresh keeps the last working configuration. The image downloads the official Xray-core release for linux/amd64 or linux/arm64 and verifies its pinned SHA-256 during the build. Host networking is Linux-specific; the dashboard remains loopback-only. Check logs with `docker compose logs gateway` (provider URL and password are not logged). Stop with `docker compose down` (state remains on disk).
 
-## Happ
+## Run without Docker
 
-Happ is a separate official VPN client. Only import configuration provided and permitted by your VPN provider **directly in the official app**; the lab does not ingest, replicate, decrypt, log or republish subscriptions. See [Happ's official configuration instructions](https://www.happ.su/main/faq/adding-configuration-subscription). Ask the provider about its supported household gateway options.
+Install the [official Xray-core binary](https://github.com/XTLS/Xray-core/releases) and put `xray` on your PATH (or pass `--xray /path/to/xray`). Python 3.10+ is required; no Python packages are needed. Run `python3 app.py`, open the local dashboard URL and import your subscription. For trusted LAN clients, pass `--bind 192.168.1.10 --subnet 192.168.1.0/24`. The dashboard remains on loopback. Use `--state-dir` for a private directory and `--refresh-minutes` to change the interval (5–1440 minutes). Default state path is `~/.local/share/xraysubproxy/state.json`, with mode 600 in a mode 700 directory.
+
+By default SOCKS listeners bind to loopback and start at port 11080; `--base-port` changes this. The gateway imports up to 48 locations on consecutive ports. The password persists across restarts once a subscription has been imported. Xray's temporary config contains provider credentials, is created with owner-only permissions, and is deleted on shutdown. Never expose SOCKS directly to the public Internet: SOCKS authentication is **not encrypted on the LAN**. Use a trusted network or an encrypted tunnel for remote clients. The program validates the bind address but does not enforce firewall subnet rules.
+
+Supported inputs: plain-text or base64 lists of `vless://`, `vmess://`, `trojan://`, and `ss://` links. Supported transports are TCP, WebSocket and gRPC; supported TLS modes are TLS and Reality. Unsupported nodes are skipped and counted. Provider-specific JSON, Clash YAML, advanced plugin transports, and arbitrary Xray JSON are not accepted. VMess and Shadowsocks URI formats vary by provider; check that your provider exports compatible links. Insecure VLESS without transport security and `allowInsecure` are rejected. Import accepts only a public HTTPS host on port 443, verifies its certificate, pins its resolved public IP for the request, limits responses to 256 KiB, and does not follow redirects. No subscription details or passwords are returned by the status endpoint.
+
+Run tests: `python3 -m unittest discover -p 'test*.py'` and `python3 tests.py`. The old isolated HTTP fixture is still available as `python3 lab_app.py --seconds 1800`, and its bounded LAN preview is `lan_preview.py`; it never handles subscriptions. The `cloud/` directory is an informational landing page only; no subscription or credentials are sent to it.
