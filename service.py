@@ -7,7 +7,8 @@ import threading
 import time
 from pathlib import Path
 
-from gateway import Gateway, ImportErrorSafe, fetch_subscription
+from sharing import feed_path
+from gateway import Gateway, ImportErrorSafe, fetch_subscription, validate_routes
 
 
 class StateStore:
@@ -41,7 +42,7 @@ class StateStore:
 
 
 class Service:
-    def __init__(self, bind, base_port, xray, state_dir):
+    def __init__(self, bind, base_port, xray, state_dir, minutes=30, domain=None):
         self.store = StateStore(state_dir)
         saved = self.store.read() or {}
         self.gateway = Gateway(bind, base_port, xray)
@@ -49,48 +50,116 @@ class Service:
         self.url = saved.get('url')
         self.text = saved.get('text')
         self.updated_at = saved.get('updated_at')
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.update_lock = threading.Lock()
+        self.routes = validate_routes(saved.get('routes', []))
+        self.gateway.routes = self.routes
+        self.domain = domain
+        self.share_key = saved.get('share_key') if domain and domain == saved.get('domain') else None
+        self.default_minutes = minutes
+        self.interval = saved.get('interval')
+        self.next_refresh = None
         self.last_error = None
+        self.schedule()
+
+    def schedule(self):
+        minutes = self.interval or self.default_minutes
+        if self.url:
+            self.next_refresh = int(time.time()) + minutes * 60
 
     def restore(self):
         if self.text:
-            self.gateway.replace(self.text)
+            self.gateway.replace(self.text, self.routes, self.share_key)
 
     def status(self):
-        result = self.gateway.status()
-        result.update({'subscription_saved': bool(self.url), 'updated_at': self.updated_at,
-                       'refresh_error': self.last_error})
-        return result
+        with self.lock:
+            result = self.gateway.status()
+            result.update(domain=self.domain, sharing=bool(self.share_key),
+                          subscription_saved=bool(self.url), updated_at=self.updated_at,
+                          refresh_error=self.last_error, routes=self.routes,
+                          minutes=self.interval or self.default_minutes, next_refresh=self.next_refresh)
+            return result
+
+    def apply(self, url, text, updated_at, routes, interval, key):
+        with self.lock:
+            changed = text and (text != self.text or routes != self.routes or key != self.share_key
+                                or not self.gateway.status()['running'])
+            if changed:
+                self.gateway.replace(text, routes, key)
+            try:
+                self.store.write(dict(url=url, text=text, updated_at=updated_at, routes=routes,
+                                      interval=interval, domain=self.domain, share_key=key,
+                                      password=self.gateway.password))
+            except OSError as exc:
+                if changed:
+                    if self.text:
+                        self.gateway.replace(self.text, self.routes, self.share_key)
+                    else:
+                        self.gateway.stop()
+                        self.gateway.nodes = []
+                        self.gateway.routes = self.routes
+                raise ImportErrorSafe('Could not save state. Check storage permissions and space.') from exc
+            self.url, self.text, self.updated_at = url, text, updated_at
+            self.routes, self.interval, self.share_key = routes, interval, key
+
+    def share(self, command):
+        with self.update_lock, self.lock:
+            if not self.domain or not self.text:
+                raise ImportErrorSafe('Configure a sharing domain and import a subscription first.')
+            if command == 'copy' and self.share_key:
+                return {'url': 'https://' + self.domain + feed_path(self.share_key)}
+            if command not in ('enable', 'rotate', 'revoke') or (command == 'enable') == bool(self.share_key):
+                raise ImportErrorSafe('Invalid sharing command. Reload the dashboard.')
+            key = None if command == 'revoke' else secrets.token_hex(32)
+            self.apply(self.url, self.text, self.updated_at, self.routes, self.interval, key)
+            return self.status()
+
+    def configure(self, settings):
+        with self.update_lock, self.lock:
+            if not settings or settings.keys() - {'routes', 'minutes'}:
+                raise ImportErrorSafe('Expected routes or refresh interval.')
+            routes = validate_routes(settings['routes']) if 'routes' in settings else self.routes
+            interval = settings.get('minutes', self.interval)
+            if 'minutes' in settings and (type(interval) is not int or not 5 <= interval <= 1440):
+                raise ImportErrorSafe('Choose a refresh interval of 5–1440 minutes.')
+            reschedule = interval != self.interval
+            self.apply(self.url, self.text, self.updated_at, routes, interval, self.share_key)
+            if reschedule:
+                self.schedule()
+            return self.status()
 
     def import_url(self, url):
+        with self.update_lock:
+            return self._import(url)
+
+    def _import(self, url):
         text = fetch_subscription(url)
         with self.lock:
-            if text != self.text or not self.gateway.process or self.gateway.process.poll() is not None:
-                self.gateway.replace(text)
-            self.url, self.text, self.updated_at, self.last_error = url, text, int(time.time()), None
-            self.store.write({'url': url, 'text': text, 'password': self.gateway.password,
-                              'updated_at': self.updated_at})
+            self.apply(url, text, int(time.time()), self.routes, self.interval, self.share_key)
+            self.last_error = None
+            self.schedule()
             return self.status()
 
     def refresh(self):
-        with self.lock:
+        with self.update_lock:
             if not self.url:
                 raise ImportErrorSafe('Import a subscription first.')
-            url = self.url
-        try:
-            return self.import_url(url)
-        except (ImportErrorSafe, OSError) as exc:
-            with self.lock:
-                self.last_error = str(exc) if isinstance(exc, ImportErrorSafe) else 'State could not be saved.'
-            raise
+            try:
+                return self._import(self.url)
+            except ImportErrorSafe as exc:
+                with self.lock:
+                    self.last_error = str(exc)
+                    self.schedule()
+                raise
 
-    def run_refresh_loop(self, stop, minutes):
-        while not stop.wait(minutes * 60):
-            if self.url:
+    def run_refresh_loop(self, stop):
+        while not stop.wait(1):
+            if self.next_refresh and time.time() >= self.next_refresh:
                 try:
                     self.refresh()
-                except (ImportErrorSafe, OSError):
+                except ImportErrorSafe:
                     pass
 
     def stop(self):
-        self.gateway.stop()
+        with self.update_lock:
+            self.gateway.stop()

@@ -2,6 +2,7 @@
 """Local subscription gateway dashboard. Xray-core handles all client traffic."""
 import argparse
 import json
+import re
 import shutil
 import signal
 import threading
@@ -10,8 +11,11 @@ from pathlib import Path
 
 from gateway import ImportErrorSafe
 from service import Service
+from sharing import Feed, FEED_PORT, WS_PORT
 from lan_preview import validate_bind
 
+ASSETS = {'/' + name: ((Path(__file__).parent / 'cloud' / name).read_bytes(), mime)
+          for name, mime in [('style.css', 'text/css'), ('orbit.svg', 'image/svg+xml')]}
 INDEX = Path(__file__).with_name('index.html').read_bytes()
 
 
@@ -24,7 +28,7 @@ class Panel(BaseHTTPRequestHandler):
         for key, value in {
             'Content-Type': mime, 'Content-Length': str(len(data)), 'Cache-Control': 'no-store',
             'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
-            'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+            'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
         }.items():
             self.send_header(key, value)
         self.end_headers()
@@ -42,13 +46,17 @@ class Panel(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return self.respond(403, {'error': 'Local dashboard only'})
+        if self.path in ASSETS:
+            return self.send_data(200, *ASSETS[self.path])
         if self.path == '/':
             return self.send_data(200, INDEX, 'text/html; charset=utf-8')
         if self.path == '/api/credentials':
-            with self.server.gateway.gateway.lock:
+            with self.server.gateway.lock:
                 return self.respond(200, {'password': self.server.gateway.gateway.password})
+        if self.path == '/api/activity':
+            return self.respond(200, self.server.gateway.gateway.activity.snapshot())
         if self.path == '/api/status':
-            with self.server.gateway.gateway.lock:
+            with self.server.gateway.lock:
                 return self.respond(200, self.server.gateway.status())
         return self.respond(404, {'error': 'Not found'})
 
@@ -60,18 +68,30 @@ class Panel(BaseHTTPRequestHandler):
                 return self.respond(200, self.server.gateway.refresh())
             except ImportErrorSafe as exc:
                 return self.respond(400, {'error': str(exc)})
-        if self.path != '/api/import':
+        if self.path not in ('/api/import', '/api/settings', '/api/activity', '/api/share'):
             return self.respond(404, {'error': 'Not found'})
         try:
             size = int(self.headers.get('Content-Length', '0'))
-            if not 0 < size <= 4096 or self.headers.get('Content-Type') != 'application/json':
+            limit = 32768 if self.path == '/api/settings' else 4096
+            if not 0 < size <= limit or self.headers.get('Content-Type') != 'application/json':
                 return self.respond(400, {'error': 'Invalid request'})
-            url = json.loads(self.rfile.read(size))['url']
+            data = json.loads(self.rfile.read(size))
+            if not isinstance(data, dict):
+                raise ValueError
+            if self.path == '/api/share':
+                return self.respond(200, self.server.gateway.share(data['command']))
+            if self.path == '/api/settings':
+                return self.respond(200, self.server.gateway.configure(data))
+            if self.path == '/api/activity':
+                activity = self.server.gateway.gateway.activity
+                activity.manage(data['command'])
+                return self.respond(200, activity.snapshot())
+            url = data['url']
             if not isinstance(url, str):
                 raise ValueError('invalid URL')
             result = self.server.gateway.import_url(url)
         except (ValueError, KeyError, ImportErrorSafe) as exc:
-            return self.respond(400, {'error': str(exc) if isinstance(exc, ImportErrorSafe) else 'Invalid subscription URL'})
+            return self.respond(400, {'error': str(exc) if isinstance(exc, ImportErrorSafe) else 'Invalid request'})
         return self.respond(200, result)
 
     def do_CONNECT(self):
@@ -87,7 +107,14 @@ def main():
     parser.add_argument('--xray', default='xray', help='Path to official Xray-core binary')
     parser.add_argument('--state-dir', default='~/.local/share/xraysubproxy', help='Private directory for saved subscription and credentials')
     parser.add_argument('--refresh-minutes', type=int, default=30, help='Automatic subscription refresh interval')
+    parser.add_argument('--share-domain', help='Dedicated HTTPS hostname behind Caddy')
     args = parser.parse_args()
+    if args.share_domain:
+        if len(args.share_domain) > 253 or not re.fullmatch(
+                r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}', args.share_domain):
+            parser.error('Use a lowercase sharing hostname without scheme, path or port')
+        if any(port == args.port or args.base_port <= port < args.base_port + 48 for port in (FEED_PORT, WS_PORT)):
+            parser.error('Sharing requires reserved loopback ports 50871 and 50872')
     if args.bind != '127.0.0.1':
         try:
             validate_bind(args.bind, args.subnet or '')
@@ -103,23 +130,30 @@ def main():
     if not binary:
         parser.error('Xray-core binary not found; install it from https://github.com/XTLS/Xray-core/releases')
     try:
-        gateway = Service(args.bind, args.base_port, binary, args.state_dir)
+        gateway = Service(args.bind, args.base_port, binary, args.state_dir, args.refresh_minutes, args.share_domain)
         gateway.restore()
     except (ValueError, OSError, ImportErrorSafe) as exc:
         parser.error(str(exc))
     server = ThreadingHTTPServer(('127.0.0.1', args.port), Panel)
     server.gateway = gateway
+    if args.share_domain:
+        feed = ThreadingHTTPServer(('127.0.0.1', FEED_PORT), Feed)
+        feed.gateway = gateway
+        threading.Thread(target=feed.serve_forever, daemon=True).start()
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    threading.Thread(target=gateway.run_refresh_loop, args=(stop, args.refresh_minutes), daemon=True).start()
+    threading.Thread(target=gateway.run_refresh_loop, args=(stop,), daemon=True).start()
     print(f'Dashboard: http://127.0.0.1:{server.server_port}/', flush=True)
     try:
         stop.wait()
     finally:
         server.shutdown()
         server.server_close()
+        if args.share_domain:
+            feed.shutdown()
+            feed.server_close()
         gateway.stop()
 
 

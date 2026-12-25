@@ -5,6 +5,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import socket
 import ssl
 import subprocess
@@ -12,7 +13,10 @@ import tempfile
 import threading
 import time
 import urllib.parse
+from collections import deque
 from dataclasses import dataclass
+
+import sharing
 
 MAX_BYTES = 256 * 1024
 MAX_NODES = 48
@@ -210,31 +214,127 @@ def parse_subscription(text):
     return nodes, len(lines) - len(nodes)
 
 
-def build_config(nodes, bind, base_port, password):
+PRIVATE_RANGES = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
+                  '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/3',
+                  '::/96', 'fc00::/7', 'fe80::/10', 'ff00::/8']
+
+
+def validate_routes(routes):
+    if not isinstance(routes, list) or len(routes) > 100:
+        raise ImportErrorSafe('Use up to 100 routing rules.')
+    result = []
+    for rule in routes:
+        if not isinstance(rule, dict) or rule.get('action') not in ('proxy', 'direct', 'block'):
+            raise ImportErrorSafe('Choose Proxy, Direct or Block.')
+        target = rule.get('target')
+        if not isinstance(target, str) or '%' in target or not 1 <= len(target) <= 253:
+            raise ImportErrorSafe('Enter a domain, IP or CIDR.')
+        target = target.strip().lower().rstrip('.')
+        try:
+            network = ipaddress.ip_network(target)
+            target = str(network) if '/' in target else str(network.network_address)
+        except ValueError:
+            if not re.fullmatch(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}', target):
+                raise ImportErrorSafe('Enter a domain, IP or CIDR without a URL scheme or port.')
+        if any(item['target'] == target for item in result):
+            raise ImportErrorSafe('Each destination can appear only once.')
+        result.append({'target': target, 'action': rule['action']})
+    return result
+
+
+def build_config(nodes, bind, base_port, password, routes=(), share_key=None):
     inbounds, outbounds, rules = [], [], []
+    for route in routes:
+        target, action = route['target'], route['action']
+        try:
+            ipaddress.ip_network(target)
+            match = {'ip': [target]}
+        except ValueError:
+            match = {'domain': ['domain:' + target]}
+        if action == 'proxy':
+            for i in range(len(nodes)):
+                tag = f'location-{i}'
+                rules.append({'type': 'field', **match, 'inboundTag': [tag], 'outboundTag': tag})
+        else:
+            rules.append({'type': 'field', **match, 'outboundTag': action})
     for i, node in enumerate(nodes):
         tag = f'location-{i}'
         inbounds.append({'tag': tag, 'listen': bind, 'port': base_port + i, 'protocol': 'socks',
                          'settings': {'auth': 'password', 'users': [{'user': 'proxy', 'pass': password}], 'udp': False}})
         outbounds.append({'tag': tag, **node.outbound})
         rules.append({'type': 'field', 'inboundTag': [tag], 'outboundTag': tag})
-    return {'log': {'loglevel': 'warning'}, 'inbounds': inbounds, 'outbounds': outbounds,
+    if share_key:
+        inbounds.append(sharing.inbound(nodes, share_key))
+        expanded = []
+        for rule in rules:
+            expanded.append(rule)
+            if 'inboundTag' in rule:
+                index = rule['outboundTag'].split('-')[1]
+                expanded.append({**rule, 'inboundTag': ['shared'], 'user': [f'exit-{index}@gateway.local']})
+        rules = expanded + [{'type': 'field', 'inboundTag': ['shared'], 'outboundTag': 'block'}]
+    if routes or share_key:
+        outbounds.extend([{'tag': 'block', 'protocol': 'blackhole'},
+                          {'tag': 'direct', 'protocol': 'freedom', 'settings': {'firewall': [
+                              {'action': 'block', 'ip': PRIVATE_RANGES, 'delay': 0}]}}])
+    return {'log': {'loglevel': 'warning', 'error': 'none'}, 'inbounds': inbounds, 'outbounds': outbounds,
             'routing': {'domainStrategy': 'AsIs', 'rules': rules}}
+
+
+class Activity:
+    accepted = re.compile(rb' from \S+ accepted tcp:(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]{1,253}):(\d{1,5}) '
+                          rb'\[(?:location-(\d+)|(shared)) (?:->|>>) (direct|block|location-\d+)\]')
+
+    def __init__(self, base_port):
+        self.base_port = base_port
+        self.enabled = False
+        self.events = deque(maxlen=200)
+        self.lock = threading.Lock()
+
+    def manage(self, command):
+        with self.lock:
+            if command in ('start', 'stop'):
+                self.enabled = command == 'start'
+            elif command != 'clear':
+                raise ImportErrorSafe('Invalid capture command.')
+            self.events.clear()
+
+    def consume(self, stream):
+        with stream:
+            for line in stream:
+                if not self.enabled:
+                    continue
+                match = self.accepted.search(line)
+                if match:
+                    host, port, index, shared, tag = match.groups()
+                    with self.lock:
+                        if self.enabled:
+                            self.events.appendleft(dict(time=int(time.time()), host=host.decode().strip('[]'),
+                                                        port=int(port), listener='HTTPS' if shared else self.base_port + int(index),
+                                                        action='proxy' if tag.startswith(b'location-') else tag.decode(),
+                                                        exit_port=self.base_port + int(tag[9:]) if tag.startswith(b'location-') else None))
+
+    def snapshot(self):
+        with self.lock:
+            return dict(enabled=self.enabled, events=list(self.events))
 
 
 class Gateway:
     def __init__(self, bind, base_port, xray):
         self.bind, self.base_port, self.xray = bind, base_port, xray
         self.password = os.urandom(24).hex()
+        self.share_key = None
+        self.activity = Activity(base_port)
+        self.routes = []
         self.nodes = []
         self.skipped = 0
         self.process = None
         self.config_path = None
         self.lock = threading.Lock()
 
-    def replace(self, text):
+    def replace(self, text, routes=None, share_key=None):
+        routes = self.routes if routes is None else routes
         nodes, skipped = parse_subscription(text)
-        config = build_config(nodes, self.bind, self.base_port, self.password)
+        config = build_config(nodes, self.bind, self.base_port, self.password, routes, share_key)
         with self.lock:
             # Stop the previous listener before binding the same ports. Restore it on failure.
             old_nodes, old_skipped = self.nodes, self.skipped
@@ -244,11 +344,12 @@ class Gateway:
             except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
                 if old_nodes:
                     try:
-                        self._start(build_config(old_nodes, self.bind, self.base_port, self.password))
+                        self._start(build_config(old_nodes, self.bind, self.base_port, self.password, self.routes, self.share_key))
                     except (OSError, subprocess.SubprocessError, RuntimeError):
                         pass
                 raise ImportErrorSafe('Xray could not start. Check the binary and available ports.') from exc
-            self.nodes, self.skipped = nodes, skipped
+            self.share_key = share_key
+            self.nodes, self.skipped, self.routes = nodes, skipped, routes
             return self.status()
 
     def _start(self, config):
@@ -260,8 +361,9 @@ class Gateway:
             check = subprocess.run([self.xray, 'run', '-test', '-config', path], capture_output=True, timeout=10)
             if check.returncode:
                 raise RuntimeError('invalid config')
-            self.process = subprocess.Popen([self.xray, 'run', '-config', path], stdout=subprocess.DEVNULL,
+            self.process = subprocess.Popen([self.xray, 'run', '-config', path], stdout=subprocess.PIPE,
                                             stderr=subprocess.DEVNULL)
+            threading.Thread(target=self.activity.consume, args=(self.process.stdout,), daemon=True).start()
             time.sleep(0.25)
             if self.process.poll() is not None:
                 raise RuntimeError('xray exited')

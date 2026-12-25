@@ -10,6 +10,7 @@ services:
       BASE_PORT: ${BASE_PORT:-11080}
       DASHBOARD_PORT: ${DASHBOARD_PORT:-50870}
       REFRESH_MINUTES: ${REFRESH_MINUTES:-30}
+      SHARE_DOMAIN: ${SHARE_DOMAIN:-}
     volumes:
       - ./data:/data
     read_only: true

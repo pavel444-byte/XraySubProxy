@@ -1,3 +1,127 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Self-hosted Xray subscription gateway. One subscription, shared SOCKS5 endpoints for every location."><title>XraySubProxy — Your network, on your terms</title><style>
-:root{font-family:Inter,ui-sans-serif,system-ui,sans-serif;color:#e9f4ea;background:#09120e}*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse 70% 60% at 90% 5%,#254e31 0,transparent 65%),#09120e}a{color:inherit}nav{max-width:1320px;margin:auto;display:flex;align-items:center;justify-content:space-between;padding:34px 5vw}.brand{font-weight:850;letter-spacing:-.045em;font-size:20px;text-decoration:none}.brand span{background:#b5eb9a;color:#112316;padding:5px 11px;border-radius:9px;margin-right:10px}.pill{font-size:11px;text-transform:uppercase;letter-spacing:.12em;border:1px solid #55715b;border-radius:30px;padding:11px 17px;text-decoration:none}main{max-width:1320px;margin:auto;padding:4vh 5vw 12vh}.eyebrow{color:#b0e297;text-transform:uppercase;letter-spacing:.22em;font-weight:800;font-size:11px}.hero{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:5vw;min-height:65vh}h1{font-size:clamp(58px,8vw,130px);line-height:.89;letter-spacing:-.085em;margin:24px 0 35px;font-weight:760}h1 em{font-style:normal;color:#b7eb9d}.intro{font-size:clamp(17px,1.6vw,23px);line-height:1.55;color:#a6bcaa;max-width:590px}.cta{display:inline-block;background:#b7eb9d;color:#142216;border-radius:8px;text-decoration:none;font-weight:800;padding:17px 23px;margin-top:27px}.visual{border:1px solid #54715a;border-radius:30px;min-height:480px;background:linear-gradient(145deg,#1d3625,#0b1610);padding:36px;box-shadow:0 40px 100px #0008;transform:rotate(2deg)}.visual header{display:flex;justify-content:space-between;color:#aec9b0;font-size:12px}.visual header b{color:#e7f6e5}.visual h2{font-size:34px;letter-spacing:-.06em;margin:62px 0 35px}.location{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:24px 0;border-top:1px solid #43604a}.location strong{font-size:18px}.location small{display:block;color:#9cb29c;margin-top:6px}.location code{color:#b7eb9d;font-size:13px}.foot{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;border-top:1px solid #3e5542;padding-top:28px;margin-top:55px}.foot h3{font-size:15px}.foot p{color:#92a995;font-size:14px;line-height:1.6;max-width:350px}.note{color:#8ca28e;font-size:12px;margin-top:70px}@media(max-width:850px){.hero{grid-template-columns:1fr}.visual{min-height:380px;transform:none}.visual h2{margin-top:35px}.foot{grid-template-columns:1fr}h1{font-size:clamp(60px,13vw,100px)}}
-</style></head><body><nav><a class="brand" href="/"><span>X</span>XraySubProxy</a><a class="pill" href="https://github.com/pavel444-byte/XraySubProxy">View source ↗</a></nav><main><section class="hero"><div><span class="eyebrow">A private gateway for your subscriptions</span><h1>One link.<br><em>Everywhere.</em></h1><p class="intro">Bring your HTTPS Xray subscription to a self-hosted gateway. Every supported location becomes a shared, authenticated SOCKS5 endpoint—ready for more than one device at once.</p><a class="cta" href="https://github.com/pavel444-byte/XraySubProxy#run-with-docker-compose">Deploy on your server ↗</a></div><div class="visual" aria-label="Illustration of locations in a gateway"><header><b>X / GATEWAY</b><span>SELF-HOSTED · Xray-core</span></header><h2>Choose your exit.<br>Share the connection.</h2><div class="location"><div><strong>Location 01</strong><small>Dedicated SOCKS5 port</small></div><code>LAN : 11080</code></div><div class="location"><div><strong>Location 02</strong><small>Concurrent clients</small></div><code>LAN : 11081</code></div><div class="location"><div><strong>Location 03</strong><small>Private authentication</small></div><code>LAN : 11082</code></div></div></section><section class="foot"><div><h3>01 / Import</h3><p>Paste a public HTTPS subscription URL in your local dashboard.</p></div><div><h3>02 / Route</h3><p>Xray-core gives each supported server its own authenticated SOCKS5 listener.</p></div><div><h3>03 / Share</h3><p>Connect multiple trusted devices to the same location and port.</p></div></section><p class="note">This page is informational. The management dashboard runs only on your self-hosted machine; subscription URLs and passwords are never entered here.</p></main></body></html>
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>XraySubProxy — Your network, your rules</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <a class="logo" href="#">XraySubProxy</a>
+      <nav>
+        <a href="#gateway">How it works</a><a href="#policy">Routing</a
+        ><a href="#install">Deployment</a>
+      </nav>
+      <a class="mono" href="https://github.com/pavel444-byte/XraySubProxy"
+        >GitHub ↗</a
+      >
+    </header>
+    <main>
+      <section class="hero">
+        <div>
+          <small>01 / Self-hosted SOCKS5 gateway</small>
+          <h1>One link.<br /><em>Many exits.</em></h1>
+          <p>
+            Turn one HTTPS subscription into shared proxy locations on your own
+            hardware. Choose a port for each device, or share one across the
+            room.
+          </p>
+          <div class="actions">
+            <a class="button primary" href="#install">Deploy with Docker ↘</a
+            ><a class="button secondary" href="#gateway">Explore the gateway</a>
+          </div>
+        </div>
+        <div class="art"><img src="orbit.svg" alt="" /></div>
+      </section>
+      <dl>
+        <div>
+          <dt>Traffic engine</dt>
+          <dd>Xray-core</dd>
+        </div>
+        <div>
+          <dt>Location limit</dt>
+          <dd>48 ports</dd>
+        </div>
+        <div>
+          <dt>Control panel</dt>
+          <dd>Local only</dd>
+        </div>
+      </dl>
+      <section id="gateway">
+        <small>02 / From provider to device</small>
+        <h2>Run it <em>yourself.</em></h2>
+        <div class="grid">
+          <article>
+            <small>01 / Source</small>
+            <h3>Import once</h3>
+            <p>
+              Paste a trusted provider link in the local console. Schedule
+              updates every five minutes to once a day.
+            </p>
+          </article>
+          <article>
+            <small>02 / Clients</small>
+            <h3>Pick a port</h3>
+            <p>
+              Use the address, port and shared login in any compatible SOCKS5
+              client. Enable proxy DNS to route by name.
+            </p>
+          </article>
+          <article>
+            <small>03 / Operations</small>
+            <h3>See decisions</h3>
+            <p>
+              Temporarily capture connection destinations on the gateway. Turn a
+              request into a rule, then clear the in-memory list.
+            </p>
+          </article>
+        </div>
+      </section>
+      <section id="policy">
+        <small>03 / First match wins</small>
+        <h2>Take the <em>right route.</em></h2>
+        <div class="grid">
+          <article>
+            <h3>Proxy</h3>
+            <p>
+              Keep the selected location by default, or put a specific exception
+              above a broader rule.
+            </p>
+          </article>
+          <article>
+            <h3>Direct</h3>
+            <p>
+              Send selected traffic from the gateway’s own internet connection,
+              exposing its IP to the destination.
+            </p>
+          </article>
+          <article>
+            <h3>Block</h3>
+            <p>
+              Drop connections to a matching domain, IP address or network
+              before they leave the gateway.
+            </p>
+          </article>
+        </div>
+      </section>
+      <section id="install">
+        <div class="dark">
+          <small>04 / Linux + Docker Compose</small>
+          <h2>On your server.</h2>
+          <p>
+            Clone the repository, prepare private storage and start the stack.
+            Access the console through an SSH tunnel. This page never receives
+            your subscription.
+          </p>
+          <a
+            class="button primary"
+            href="https://github.com/pavel444-byte/XraySubProxy#run-with-docker-compose"
+            >Read the installation guide ↗</a
+          >
+        </div>
+      </section>
+    </main>
+    <footer>XraySubProxy <a href="#">Back to top ↑</a></footer>
+  </body>
+</html>
