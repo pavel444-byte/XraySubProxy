@@ -99,10 +99,31 @@ class DashboardTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_management(self):
+        def post(path, data):
+            headers = {'Origin': f'http://127.0.0.1:{self.server.server_port}', 'Content-Type': 'application/json'}
+            return self.get('/api/' + path, 'POST', headers, json.dumps(data))[0]
+
+        for path in ('/orbit.svg', '/style.css'):
+            self.assertEqual(self.get(path)[0], 200)
+        for invalid in (4, 1441, True, '30', None):
+            self.assertEqual(post('settings', {'minutes': invalid}), 400)
+        for invalid in ('https://host.org', 'regexp:.*', 'bad', '10.1.2.3/8', 'fe80::1%test'):
+            self.assertEqual(post('settings', {'routes': [{'action': 'direct', 'target': invalid}]}), 400)
+        self.assertEqual(post('settings', {'routes': [{'action': 'block', 'target': 'Example.Org'}]}), 200)
+        self.assertEqual(post('settings', {'minutes': 10}), 200)
+        restored = service.Service('127.0.0.1', 11080, 'xray', self.temp.name)
+        self.assertEqual(restored.interval, 10)
+        self.assertEqual(restored.routes, [{'action': 'block', 'target': 'example.org'}])
+        self.assertEqual(post('activity', {'command': 'start'}), 200)
+        self.assertTrue(json.loads(self.get('/api/activity')[1])['enabled'])
+        self.assertEqual(post('activity', {'command': 'stop'}), 200)
+        self.assertFalse(json.loads(self.get('/api/activity')[1])['enabled'])
+
     def test_local_panel_and_privacy(self):
         code, body = self.get('/')
         self.assertEqual(code, 200)
-        self.assertIn(b'One subscription.', body)
+        self.assertIn(b'Gateway console', body)
         self.assertNotIn(self.server.gateway.gateway.password.encode(), self.get('/api/status')[1])
         self.assertEqual(json.loads(self.get('/api/credentials')[1])['password'], self.server.gateway.gateway.password)
         self.assertEqual(self.get('/api/status', headers={'Host': 'evil.example'})[0], 403)
@@ -112,6 +133,31 @@ class DashboardTests(unittest.TestCase):
 
 
 class PersistenceTests(unittest.TestCase):
+    def test_scheduled_refresh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            instance = service.Service('127.0.0.1', 11080, 'xray', directory)
+            instance.url = 'https://provider.example'
+            instance.next_refresh = 1
+            stop = threading.Event()
+            with patch.object(stop, 'wait', side_effect=[False, False, True]), patch.object(
+                    instance.gateway, 'replace'), patch('service.fetch_subscription', return_value=VLESS) as fetch:
+                instance.run_refresh_loop(stop)
+                fetch.assert_called_once_with(instance.url)
+                self.assertEqual(instance.next_refresh, instance.updated_at + 1800)
+
+    def test_bounded_activity(self):
+        import io
+        activity = gateway.Activity(11080)
+        line = b' from tcp:192.168.0.1:456 accepted tcp:example.org:443 [location-0 -> block] email: proxy\n'
+        activity.consume(io.BytesIO(line))
+        self.assertFalse(activity.events)
+        activity.manage('start')
+        activity.consume(io.BytesIO(line * 201))
+        self.assertEqual(len(activity.events), 200)
+        self.assertNotIn('192.168', json.dumps(activity.snapshot()))
+        activity.manage('stop')
+        self.assertFalse(activity.events)
+
     def test_restore_without_network_and_stable_password(self):
         with tempfile.TemporaryDirectory() as directory:
             first = service.Service('127.0.0.1', 11080, 'xray', directory)
@@ -151,6 +197,36 @@ class PersistenceTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv('XRAY_BIN'), 'Set XRAY_BIN to test real Xray-core SOCKS listeners')
 class XrayTests(unittest.TestCase):
+    def test_decisions(self):
+        import time
+        with socket.socket() as reserved:
+            reserved.bind(('127.0.0.1', 0))
+            port = reserved.getsockname()[1]
+        instance = gateway.Gateway('127.0.0.1', port, os.environ['XRAY_BIN'])
+        self.addCleanup(instance.stop)
+        routes = gateway.validate_routes([{'target': 'keep.example.org', 'action': 'proxy'},
+                                          {'target': 'example.org', 'action': 'block'},
+                                          {'target': '127.0.0.0/8', 'action': 'direct'}])
+        instance.activity.manage('start')
+        instance.replace(VLESS.replace('example.com:443', '127.0.0.1:1'), routes)
+        for host, action in [('keep.example.org', 'proxy'), ('test.example.org', 'block'),
+                             ('127.0.0.1', 'direct'), ('fallback.test', 'proxy')]:
+            with socket.create_connection(('127.0.0.1', port), timeout=3) as sock:
+                sock.sendall(b'\x05\x01\x02')
+                self.assertEqual(sock.recv(2), b'\x05\x02')
+                sock.sendall(b'\x01\x05proxy\x30' + instance.password.encode())
+                self.assertEqual(sock.recv(2), b'\x01\x00')
+                target = b'\x01' + socket.inet_aton(host) if host == '127.0.0.1' else (
+                    b'\x03' + bytes([len(host)]) + host.encode())
+                sock.sendall(b'\x05\x01\x00' + target + b'\x01\xbb')
+                for _ in range(100):
+                    events = instance.activity.snapshot()['events']
+                    if events and events[0]['host'] == host:
+                        break
+                    time.sleep(.02)
+                self.assertTrue(events, host)
+                self.assertEqual((events[0]['host'], events[0]['action']), (host, action))
+
     def test_shared_location_concurrent_auth(self):
         with socket.socket() as reserved:
             reserved.bind(('127.0.0.1', 0))

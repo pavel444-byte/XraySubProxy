@@ -1,14 +1,538 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>XraySubProxy — your network, one gateway</title><style>
-:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#e7eee9;background:#0b1111;font-synthesis:none}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse 70% 55% at 70% -20%,#18382d 0,transparent 80%),#0b1111}button,input{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible{outline:2px solid #a2e58c;outline-offset:3px}.shell{max-width:1280px;margin:auto;display:grid;grid-template-columns:240px 1fr;min-height:100vh}.sidebar{padding:30px 18px;border-right:1px solid #27332f;background:#0d1514;display:flex;flex-direction:column;gap:42px}.brand{display:flex;align-items:center;gap:11px;padding:4px 11px;font-weight:800;letter-spacing:-.05em;font-size:19px}.mark{width:31px;height:31px;background:#b4ed9d;color:#132019;border-radius:9px;display:grid;place-items:center;font-size:20px;letter-spacing:-.15em;padding-right:3px}.side-label{font-size:10px;font-weight:800;letter-spacing:.16em;color:#6b8277;text-transform:uppercase;padding:0 14px;margin-bottom:12px}.nav{display:block;text-decoration:none;padding:12px 14px;border-radius:10px;color:#b5c3bb;font-size:13px;font-weight:600}.nav.active{background:#1d3029;color:#b7ed9e}.nav span{margin-right:13px}.sidebar-foot{margin-top:auto;border-top:1px solid #27332f;padding:22px 12px 0;color:#879b8d;font-size:12px;line-height:1.6}.live-dot{display:inline-block;width:7px;height:7px;background:#ace793;border-radius:50%;box-shadow:0 0 12px #ace793;margin-right:8px}main{min-width:0;padding:38px 52px 70px}.top{display:flex;justify-content:space-between;align-items:center;margin-bottom:48px}.eyebrow{color:#8da697;font-size:11px;letter-spacing:.15em;text-transform:uppercase;font-weight:800}.version{border:1px solid #32463b;border-radius:20px;padding:8px 11px;color:#a9c4ae;font-size:11px}.hero{display:flex;justify-content:space-between;gap:20px;align-items:flex-end;margin-bottom:28px}.hero h1{font-size:clamp(32px,4vw,48px);letter-spacing:-.055em;line-height:1.08;margin:9px 0 12px;font-weight:760}.hero p{color:#94a99e;font-size:14px;line-height:1.65;margin:0;max-width:620px}.hero .indicator{border:1px solid #385244;color:#afe7a0;border-radius:100px;padding:9px 13px;font-size:12px;white-space:nowrap;background:#172b21}.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:28px 0 34px}.stat{border:1px solid #283830;background:#121d1a;border-radius:14px;padding:20px 22px}.stat label{display:block;color:#82998b;font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase}.stat strong{display:block;font-size:29px;letter-spacing:-.05em;margin:12px 0 5px}.stat small{color:#7e9587;font-size:11px}.stat strong.green{color:#b7ed9e}.section-head{display:flex;justify-content:space-between;align-items:center;margin:0 0 15px}.section-head h2{font-size:16px;letter-spacing:-.025em;margin:0}.section-head small{color:#819589;font-size:12px}.import-panel{border:1px solid #31443a;border-radius:17px;background:linear-gradient(115deg,#17271e,#111d19);padding:25px;display:grid;grid-template-columns:42px 1fr;gap:18px;margin-bottom:36px}.import-icon{width:42px;height:42px;background:#2c4836;color:#bef2a8;border-radius:12px;display:grid;place-items:center;font-size:21px}.import-panel h3{margin:0 0 5px;font-size:15px}.import-panel p{color:#96ad9d;margin:0 0 19px;font-size:12px;line-height:1.5}.input-row{display:flex;gap:10px}.input-row input{min-width:0;flex:1;background:#0c1613;border:1px solid #3a5042;color:#f0f8f1;border-radius:9px;padding:13px 15px;font-size:13px}.input-row input::placeholder{color:#637e6d}.primary{background:#b8ed9e;color:#142019;border:0;border-radius:9px;font-weight:800;font-size:12px;padding:0 19px;white-space:nowrap}.primary:hover{background:#d0fac0}.primary:disabled{opacity:.55;cursor:wait}.refresh-row{display:flex;align-items:center;gap:13px;margin-top:14px;color:#92a99b;font-size:12px}.refresh-row button:disabled{opacity:.45;cursor:not-allowed}.message{margin-top:12px!important;min-height:18px;color:#b9edaa!important}.message.error{color:#f5ad9c!important}.locations{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.location{border:1px solid #2d4035;background:#131e1a;border-radius:14px;padding:20px;min-width:0}.location-top{display:flex;align-items:flex-start;gap:13px}.flag{display:grid;place-items:center;flex:none;width:36px;height:36px;border-radius:10px;background:#263d2d;color:#b6e79b;font-size:15px;font-weight:800}.location h3{font-size:14px;margin:1px 0 5px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.location-title{min-width:0;flex:1}.location small{font-size:11px;color:#849b8c;text-transform:uppercase;letter-spacing:.06em}.badge{font-size:10px;padding:5px 8px;background:#24372a;border-radius:15px;color:#b4e5a5}.endpoint{margin-top:20px;padding-top:15px;border-top:1px solid #2c4034;display:flex;align-items:center;justify-content:space-between;gap:8px;color:#99afa0;font-size:11px}.endpoint code{font-size:12px;color:#d9e9dd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.copy{background:none;border:1px solid #42604a;color:#b6e79b;border-radius:7px;padding:7px 10px;font-size:11px}.copy:hover{background:#243b2a}.empty{grid-column:1/-1;border:1px dashed #3c5643;border-radius:15px;text-align:center;padding:53px 25px;color:#8ba491}.empty b{display:block;color:#d9eadd;margin-bottom:7px;font-size:15px}.footer{margin-top:30px;color:#789083;font-size:11px;line-height:1.6}.foot-line{display:flex;align-items:center;gap:9px}.credential{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:20px;padding:15px 18px;border:1px solid #304638;background:#15231b;border-radius:11px;font-size:12px;color:#9eb3a3}.credential code{color:#d6f1d4;font-size:12px;word-break:break-all}.credential button{background:none;border:0;color:#b7ed9e;padding:4px}.hidden{display:none!important}@media(max-width:850px){.shell{display:block}.sidebar{padding:16px 22px;gap:0;flex-direction:row;justify-content:space-between;border-right:0;border-bottom:1px solid #283930}.sidebar nav,.sidebar-foot{display:none}main{padding:28px 22px 60px}.top{margin-bottom:33px}}@media(max-width:620px){.stats{gap:8px}.stat{padding:15px}.stat strong{font-size:23px}.stat small{display:none}.hero .indicator{display:none}.locations{grid-template-columns:1fr}.import-panel{grid-template-columns:1fr}.input-row{flex-direction:column}.primary{padding:13px}.top{margin-bottom:30px}}
-</style></head><body><div class="shell"><aside class="sidebar"><div class="brand"><span class="mark">X</span>XraySubProxy</div><nav><div class="side-label">Workspace</div><a class="nav active" href="#overview"><span>◈</span> Overview</a><a class="nav" href="#locations-section"><span>◎</span> Locations</a><a class="nav" href="#credential"><span>↗</span> Client access</a></nav><div class="sidebar-foot"><span class="live-dot"></span>Local gateway<br>Private by design · Xray-core</div></aside><main id="overview"><div class="top"><span class="eyebrow">Network / Overview</span><span class="version">LOCAL GATEWAY</span></div><div class="hero"><div><span class="eyebrow">YOUR CONNECTION HUB</span><h1>One subscription.<br>Every location.</h1><p>Turn your HTTPS Xray subscription into shared SOCKS5 endpoints. Each location has its own port, so multiple devices can use the same server at once.</p></div><span class="indicator"><span class="live-dot"></span><span id="indicator">Awaiting subscription</span></span></div><div class="stats"><div class="stat"><label>Locations</label><strong id="total">0</strong><small>Available in this subscription</small></div><div class="stat"><label>Gateway</label><strong class="green" id="gateway-state">Ready</strong><small>Xray-core service</small></div><div class="stat"><label>Access</label><strong id="access">Local</strong><small>Authenticated SOCKS5</small></div></div><div class="section-head"><h2>Subscription</h2><small>HTTPS only · Saved in private local state</small></div><section class="import-panel"><div class="import-icon">↗</div><div><h3>Import your subscription</h3><p>Paste the subscription URL from your provider. Supported links: VLESS, VMess, Trojan, and Shadowsocks. Unsupported entries are skipped.</p><form id="form"><div class="input-row"><input id="url" type="url" placeholder="https://provider.example/subscription/…" aria-label="HTTPS subscription URL" autocomplete="off" spellcheck="false" required><button class="primary" id="import" type="submit">Import subscription →</button></div></form><div class="refresh-row"><button type="button" id="refresh" class="copy" disabled>Refresh now</button><span id="last-refresh">No subscription saved</span></div><p id="message" class="message" role="status" aria-live="polite"></p></div></section><div id="locations-section" class="section-head"><h2>Locations</h2><small id="summary">Import a subscription to get started</small></div><div id="credential" class="credential hidden"><span>SOCKS5 login: <code>proxy</code></span><span>Password: <code id="password">••••••••••••</code></span><button id="reveal" type="button">Show password</button><span>Use these credentials on each client.</span></div><div id="locations" class="locations"><div class="empty"><b>No locations yet</b>Import your subscription above to create shared endpoints for your devices.</div></div><p class="footer">Traffic travels directly from your device through Xray-core to the selected provider server. SOCKS5 on a LAN is not encrypted; use only on a trusted private network. All clients on a port share that location.</p></main></div><script>
-const $=id=>document.getElementById(id);let pass='',visible=false;
-function note(text,error=false){$('message').textContent=text;$('message').classList.toggle('error',error)}
-function render(data){$('total').textContent=data.nodes.length;$('indicator').textContent=data.running?'Gateway running':'Awaiting subscription';$('refresh').disabled=!data.subscription_saved;$('last-refresh').textContent=data.updated_at?'Last updated '+new Date(data.updated_at*1000).toLocaleString():'No subscription saved';if(data.refresh_error)note('Last refresh failed: '+data.refresh_error,true);$('gateway-state').textContent=data.running?'Running':'Ready';$('access').textContent=data.bind==='127.0.0.1'?'Local':'LAN';$('summary').textContent=data.nodes.length?`${data.nodes.length} available · ${data.skipped} skipped`:'Import a subscription to get started';$('credential').classList.toggle('hidden',!data.nodes.length);$('locations').replaceChildren();if(!data.nodes.length){const e=document.createElement('div');e.className='empty';e.innerHTML='<b>No locations yet</b>Import your subscription above to create shared endpoints for your devices.';$('locations').append(e);return}for(const node of data.nodes){const card=document.createElement('article');card.className='location';const top=document.createElement('div');top.className='location-top';const icon=document.createElement('span');icon.className='flag';icon.textContent=node.protocol.slice(0,1).toUpperCase();const title=document.createElement('div');title.className='location-title';const name=document.createElement('h3');name.textContent=node.label;name.title=node.label;const type=document.createElement('small');type.textContent=node.protocol;title.append(name,type);const badge=document.createElement('span');badge.className='badge';badge.textContent='SHARED';top.append(icon,title,badge);const endpoint=document.createElement('div');endpoint.className='endpoint';const address=document.createElement('code');address.textContent=`${data.bind}:${node.port}`;const copy=document.createElement('button');copy.className='copy';copy.type='button';copy.textContent='Copy';copy.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(address.textContent);copy.textContent='Copied';setTimeout(()=>copy.textContent='Copy',1800)}catch{note('Clipboard unavailable. Copy the address manually.',true)}});endpoint.append(address,copy);card.append(top,endpoint);$('locations').append(card)}}
-async function loadCredentials(){try{const response=await fetch('/api/credentials');if(response.ok){pass=(await response.json()).password;$('password').textContent=visible?pass:'••••••••••••'}}catch{note('Could not load credentials.',true)}}
-$('refresh').addEventListener('click',async()=>{const button=$('refresh');button.disabled=true;note('Refreshing subscription…');try{const response=await fetch('/api/refresh',{method:'POST'});const data=await response.json();if(!response.ok)throw Error(data.error||'Refresh failed');render(data);note('Subscription refreshed. Existing connections may have been reset if locations changed.')}catch(error){note(error.message,true)}finally{button.disabled=false}});
-$('reveal').addEventListener('click',()=>{visible=!visible;$('password').textContent=visible?pass:'••••••••••••';$('reveal').textContent=visible?'Hide password':'Show password'});
-$('form').addEventListener('submit',async event=>{event.preventDefault();const button=$('import');button.disabled=true;note('Fetching subscription and starting Xray…');try{const response=await fetch('/api/import',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url:$('url').value})});const data=await response.json();if(!response.ok)throw Error(data.error||'Import failed');render(data);await loadCredentials();$('url').value='';note(`${data.nodes.length} locations ready. Set a device’s SOCKS5 proxy to the displayed address and use the login below.`)}catch(error){note(error.message,true)}finally{button.disabled=false}});
-async function loadStatus(){try{const response=await fetch('/api/status');if(!response.ok)throw Error();const data=await response.json();render(data);if(data.nodes.length&&!pass)loadCredentials()}catch{note('Dashboard could not load gateway status.',true)}}
-loadStatus();setInterval(loadStatus,30000);
-</script></body></html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>XraySubProxy — Gateway console</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <a class="logo" href="#overview">XraySubProxy</a>
+      <nav>
+        <a href="#overview">Overview</a><a href="#locations">Locations</a
+        ><a href="#requests">Requests</a><a href="#routing">Routing</a
+        ><a href="#updates">Updates</a>
+      </nav>
+      <div class="badge" id="status">Connecting</div>
+    </header>
+    <div id="notice" role="status"></div>
+    <div id="warning" role="alert"></div>
+    <main>
+      <div id="overview">
+        <section class="hero">
+          <div>
+            <small>01 / Gateway console</small>
+            <h1>One link.<br /><em>Every exit.</em></h1>
+            <p id="intro">
+              Import a trusted HTTPS subscription to create a shared
+              SOCKS5 port for each supported location.
+            </p>
+            <form id="import">
+              <input
+                id="url"
+                aria-label="Subscription URL"
+                type="password"
+                autocomplete="off"
+                required
+                placeholder="https://provider.example/subscription"
+              /><button class="primary" id="submit">Import link ↗</button>
+            </form>
+            <div class="actions">
+              <small>VLESS · VMess · Trojan · Shadowsocks</small>
+            </div>
+          </div>
+          <div class="art"><img src="orbit.svg" alt="" /></div>
+        </section>
+        <dl>
+          <div>
+            <dt>Locations / 48</dt>
+            <dd id="count">—</dd>
+          </div>
+          <div>
+            <dt>Routing rules</dt>
+            <dd id="total">—</dd>
+          </div>
+          <div>
+            <dt>Next update</dt>
+            <dd id="next">—</dd>
+          </div>
+        </dl>
+        <section>
+          <small>Workspace / Quick access</small>
+          <div class="grid">
+            <article>
+              <h3>Connect devices</h3>
+              <p>Choose a shared location and get its SOCKS5 login.</p>
+              <a class="button secondary" href="#locations"
+                >View locations ↗</a
+              >
+            </article>
+            <article>
+              <h3>Trace requests</h3>
+              <p>
+                See which connections go direct, use a proxy or get blocked.
+              </p>
+              <a class="button secondary" href="#requests">Open monitor ↗</a>
+            </article>
+            <article>
+              <h3>Set exceptions</h3>
+              <p>Choose how to handle specific domains and networks.</p>
+              <a class="button secondary" href="#routing">Manage routing ↗</a>
+            </article>
+          </div>
+        </section>
+      </div>
+      <section id="locations" hidden>
+        <small>02 / Shared SOCKS5</small>
+        <h2>Client <em>access.</em></h2>
+        <div class="dark">
+          <div class="row">
+            <h3 id="bind"></h3>
+            <small id="scope"></small>
+          </div>
+          <p>
+            Choose a port below. Set the username to <strong>proxy</strong> and
+            enable remote DNS in your client. The shared password travels
+            unencrypted on the local network. Use only trusted networks or a
+            tunnel.
+          </p>
+          <div class="actions">
+            <button id="reveal">Show password</button
+            ><code id="password"></code>
+          </div>
+        </div>
+        <div class="actions">
+          <input
+            type="search"
+            placeholder="Find a location or protocol"
+            aria-label="Find a location"
+            id="search"
+          /><small id="skipped"></small>
+        </div>
+        <div id="nodes" class="grid"></div>
+      </section>
+      <section id="requests" hidden>
+        <small>03 / Live connection monitor</small>
+        <h2>Request <em>stream.</em></h2>
+        <p>
+          Capture the last 200 SOCKS connection decisions across all clients in
+          memory. Destinations are visible to local operators until cleared or
+          stopped. A decision does not confirm delivery.
+        </p>
+        <div class="actions">
+          <button class="primary" id="capture">Start capture</button
+          ><button class="secondary" id="clear">Clear</button
+          ><select id="filter" aria-label="Filter decision">
+            <option value="">All routes</option>
+            <option>proxy</option>
+            <option>direct</option>
+            <option>block</option></select
+          ><input
+            id="find"
+            type="search"
+            placeholder="Filter host or port"
+            aria-label="Filter host or port"
+          />
+        </div>
+        <small id="summary"></small>
+        <div class="list" id="events"></div>
+      </section>
+      <section id="routing" hidden>
+        <small>04 / Policy editor</small>
+        <h2>Traffic <em>rules.</em></h2>
+        <p>
+          First match wins across all locations. Domains include subdomains and
+          require SOCKS remote DNS. IP and CIDR rules match literal IP requests
+          only. Direct exposes your gateway IP. Applying changes restarts active
+          connections.
+        </p>
+        <form id="add">
+          <input
+            required
+            id="target"
+            placeholder="example.org or 203.0.113.0/24"
+            aria-label="Destination"
+          /><select id="action" aria-label="Route">
+            <option value="block">Block</option>
+            <option value="direct">Direct</option>
+            <option value="proxy">Proxy</option></select
+          ><button>Add rule</button>
+        </form>
+        <div class="actions">
+          <button id="save" class="primary" disabled>Apply rules</button
+          ><button id="reset" class="secondary" disabled>Discard edits</button
+          ><small id="dirty"></small>
+        </div>
+        <div class="list" id="rules"></div>
+        <article class="row">
+          <small>Fallback</small><span>All other destinations</span
+          ><strong>Proxy via selected location</strong>
+        </article>
+      </section>
+      <section id="updates" hidden>
+        <small>05 / Subscription</small>
+        <h2>Automatic <em>updates.</em></h2>
+        <div class="grid">
+          <article>
+            <small>Last successful sync</small>
+            <h3 id="last"></h3>
+          </article>
+          <article>
+            <small>Next attempt</small>
+            <h3 id="due"></h3>
+          </article>
+          <article>
+            <small>Refresh interval</small>
+            <h3 id="frequency"></h3>
+          </article>
+        </div>
+        <p>
+          Refresh the saved subscription without changing the shared password.
+          Changed lists restart connections and may reassign ports. Failed
+          fetches keep the last working list.
+        </p>
+        <label for="minutes">Interval in minutes · 5–1440</label>
+        <form id="schedule">
+          <input
+            id="minutes"
+            type="number"
+            required
+            min="5"
+            max="1440"
+          /><button class="primary">Save schedule</button
+          ><button type="button" class="secondary" id="refresh">
+            Refresh now
+          </button>
+        </form>
+        <p>
+          <a class="tag" href="#overview"
+            >Import or replace a subscription ↗</a
+          >
+        </p>
+      </section>
+    </main>
+    <footer>
+      <span>XraySubProxy / Local console</span><span id="clock"></span>
+    </footer>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        clock = (t) =>
+          t ? new Date(t * 1000).toLocaleTimeString() : "Not scheduled",
+        stamp = (t) => (t ? new Date(t * 1000).toLocaleString() : "—");
+      let state,
+        draft = [],
+        dirty = false,
+        busy = false,
+        activity = { enabled: false, events: [] },
+        timer,
+        revision = 0;
+      function element(tag, text, cls = "") {
+        const el = document.createElement(tag);
+        el.textContent = text;
+        el.className = cls;
+        return el;
+      }
+      function button(text, fn) {
+        const b = element("button", text, "secondary");
+        b.onclick = fn;
+        return b;
+      }
+      function notify(msg, ok = false) {
+        clearTimeout(timer);
+        $("notice").className = ok ? "ok" : "";
+        $("notice").textContent = msg;
+        if (ok) timer = setTimeout(() => notify(""), 3500);
+      }
+      async function api(path, body) {
+        const res = await fetch(
+          "/api/" + path,
+          body
+            ? {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(body),
+              }
+            : {},
+        );
+        const data = await res.json();
+        if (!res.ok) throw Error(data.error);
+        return data;
+      }
+      function hidePassword() {
+        $("password").textContent = "";
+        $("reveal").textContent = "Show password";
+      }
+      function navigate() {
+        const links = [...document.querySelectorAll("nav a")];
+        const current = links.find((a) => a.hash === location.hash) || links[0];
+        for (const a of links) {
+          $(a.hash.slice(1)).hidden = a !== current;
+          a.classList.toggle("active", a === current);
+        }
+        hidePassword();
+        activity = {enabled:false,events:[]};
+        renderEvents();
+        window.scrollTo({ top: 0, behavior: "instant" });
+        poll();
+      }
+      function render(s) {
+        const prev = state;
+        state = s;
+        $("status").className = s.running ? "badge online" : "badge";
+        $("status").textContent = s.running
+          ? "Online"
+          : s.subscription_saved
+            ? "Offline"
+            : "Awaiting import";
+        $("warning").textContent = s.refresh_error || "";
+        $("count").textContent = s.nodes.length;
+        $("total").textContent = s.routes.length;
+        $("next").textContent = clock(s.next_refresh);
+        $("bind").textContent = s.bind;
+        $("scope").textContent =
+          s.bind === "127.0.0.1" ? "Local only" : "Private LAN";
+        $("skipped").textContent = `${s.skipped} skipped on import`;
+        $("last").textContent = stamp(s.updated_at);
+        $("due").textContent = stamp(s.next_refresh);
+        $("frequency").textContent = s.minutes + " min";
+        $("refresh").disabled = !s.subscription_saved;
+        $("reveal").disabled = !s.running;
+        if (s.subscription_saved) {
+          $("intro").textContent =
+            "Your subscription is saved. Replace it below or manage automatic updates in Updates.";
+          $("submit").textContent = "Replace link ↗";
+        }
+        if (prev?.minutes !== s.minutes) $("minutes").value = s.minutes;
+        if (!dirty && JSON.stringify(prev?.routes) !== JSON.stringify(s.routes))
+          resetRules();
+        if (JSON.stringify(prev?.nodes) !== JSON.stringify(s.nodes))
+          locationsList();
+        $("clock").textContent = "Checked " + new Date().toLocaleTimeString();
+      }
+      function locationsList() {
+        if (!state) return;
+        const box = $("nodes");
+        box.replaceChildren();
+        for (const n of state.nodes) {
+          const address = state.bind + ":" + n.port;
+          if (
+            ![n.label, n.protocol, address]
+              .join(" ")
+              .toLowerCase()
+              .includes($("search").value.toLowerCase())
+          )
+            continue;
+          const card = element("article", "");
+          card.append(
+            element("small", n.protocol, "tag"),
+            element("h3", n.label),
+            element("p", address),
+            button("Copy address", async () => {
+              try {
+                await navigator.clipboard.writeText(address);
+                notify("Address copied", true);
+              } catch {
+                notify("Select and copy the address manually.");
+              }
+            }),
+          );
+          box.append(card);
+        }
+        if (!box.children.length)
+          box.append(
+            element(
+              "p",
+              state.nodes.length
+                ? "No matches."
+                : "Import a subscription in Overview to add locations.",
+            ),
+          );
+      }
+      function renderEvents() {
+        const { enabled, events } = activity;
+        $("capture").textContent = enabled ? "Stop & erase" : "Start capture";
+        $("clear").disabled = !events.length;
+        const box = $("events");
+        box.replaceChildren();
+        for (const e of events) {
+          if (
+            ($("filter").value && e.action !== $("filter").value) ||
+            !`${e.host}:${e.port} ${e.listener}`
+              .toLowerCase()
+              .includes($("find").value.toLowerCase())
+          )
+            continue;
+          const row = element("div", "", "row");
+          row.append(
+            element("small", clock(e.time)),
+            element(
+              "span",
+              `${e.host.includes(":") ? "[" + e.host + "]" : e.host}:${e.port}`,
+            ),
+            element("small", "Port " + e.listener),
+            element("small", e.action, "tag"),
+            button("Create rule ↗", () => {
+              $("target").value = e.host;
+              location.hash = "routing";
+            }),
+          );
+          box.append(row);
+        }
+        $("summary").textContent = enabled
+          ? `Live · ${box.children.length} of ${events.length} decisions`
+          : "Capture off";
+        if (!box.children.length)
+          box.append(
+            element(
+              "div",
+              enabled
+                ? "No matching connections yet."
+                : "Start capture to see new requests.",
+              "empty",
+            ),
+          );
+      }
+      function resetRules() {
+        draft = state.routes.slice();
+        renderRules();
+      }
+      function renderRules() {
+        dirty = JSON.stringify(draft) !== JSON.stringify(state.routes);
+        $("save").disabled = $("reset").disabled = !dirty;
+        $("dirty").textContent = dirty ? "Unsaved changes" : "";
+        const box = $("rules");
+        box.replaceChildren();
+        draft.forEach((r, i) => {
+          const row = element("div", "", "row"),
+            move = (j) => {
+              if (busy) return;
+              draft.splice(j, 0, ...draft.splice(i, 1));
+              renderRules();
+            };
+          row.append(
+            element("small", String(i + 1).padStart(2, "0")),
+            element("span", r.target),
+            element("small", r.action, "tag"),
+          );
+          if (i) row.append(button("↑", () => move(i - 1)));
+          if (i < draft.length - 1) row.append(button("↓", () => move(i + 1)));
+          row.append(
+            button("Edit", () => {
+              if (busy) return;
+              $("target").value = r.target;
+              $("action").value = r.action;
+              $("target").focus();
+            }),
+            button("Remove", () => {
+              if (!busy) {
+                draft.splice(i, 1);
+                renderRules();
+              }
+            }),
+          );
+          box.append(row);
+        });
+      }
+      async function poll() {
+        if (busy) return;
+        const id = ++revision;
+        try {
+          const s = await api("status");
+          const a = $("requests").hidden ? null : await api("activity");
+          if (id !== revision) return;
+          render(s);
+          if (a) {
+            activity = a;
+            renderEvents();
+          }
+        } catch {
+          if (id === revision) {
+            $("status").textContent = "Disconnected";
+            $("status").className = "badge";
+            hidePassword();
+          }
+        }
+      }
+      async function change(path, body) {
+        if (busy || !state) return;
+        busy = true;
+        ++revision;
+        notify("Applying…");
+        try {
+          const s = await api(path, body);
+          if (path === "activity") {
+            activity = s;
+            renderEvents();
+          } else {
+            render(s);
+            if (path === "settings" && body.routes === draft) resetRules();
+            if (path === "import") $("url").value = "";
+          }
+          notify("Updated", true);
+        } catch (e) {
+          notify(e.message);
+        } finally {
+          busy = false;
+        }
+      }
+      $("import").onsubmit = (e) => {
+        e.preventDefault();
+        if (
+          state &&
+          (!state.subscription_saved ||
+            confirm(
+              "Replace the saved subscription? Location ports may change.",
+            ))
+        )
+          change("import", { url: $("url").value.trim() });
+      };
+      $("schedule").onsubmit = (e) => {
+        e.preventDefault();
+        if (state)
+          change("settings", {
+            minutes: Number($("minutes").value),
+          });
+      };
+      $("refresh").onclick = () => change("refresh", {});
+      $("add").onsubmit = (e) => {
+        e.preventDefault();
+        if (!state || busy) return;
+        const target = $("target").value.trim().toLowerCase(),
+          action = $("action").value;
+        const index = draft.findIndex((r) => r.target === target);
+        draft[index < 0 ? draft.length : index] = { target, action };
+        $("target").value = "";
+        renderRules();
+      };
+      $("save").onclick = () =>
+        change("settings", { routes: draft });
+      $("reset").onclick = () => {
+        if (!busy) resetRules();
+      };
+      $("capture").onclick = () =>
+        change("activity", { command: activity.enabled ? "stop" : "start" });
+      $("clear").onclick = () => change("activity", { command: "clear" });
+      $("filter").onchange = $("find").oninput = renderEvents;
+      $("search").oninput = locationsList;
+      $("reveal").onclick = async () => {
+        if ($("password").textContent) return hidePassword();
+        try {
+          const data = await api("credentials");
+          if (!$("locations").hidden) {
+            $("password").textContent = data.password;
+            $("reveal").textContent = "Hide password";
+            setTimeout(hidePassword, 30000);
+          }
+        } catch {
+          notify("Password unavailable.");
+        }
+      };
+      window.onhashchange = navigate;
+      navigate();
+      setInterval(() => {
+        if (!document.hidden) poll();
+      }, 3000);
+    </script>
+  </body>
+</html>
