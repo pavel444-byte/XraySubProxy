@@ -332,7 +332,7 @@
         $("next").textContent = clock(s.next_refresh);
         $("bind").textContent = s.bind;
         $("scope").textContent =
-          s.bind === "127.0.0.1" ? "Local only" : "Private LAN";
+          s.bind === "127.0.0.1" ? "Local only" : s.bind === "0.0.0.0" ? "All interfaces" : "Network";
         $("skipped").textContent = `${s.skipped} skipped on import`;
         $("last").textContent = stamp(s.updated_at);
         $("due").textContent = stamp(s.next_refresh);
@@ -356,7 +356,7 @@
         const box = $("nodes");
         box.replaceChildren();
         for (const n of state.nodes) {
-          const address = state.bind + ":" + n.port;
+          const address = (state.bind === "0.0.0.0" ? location.hostname : state.bind) + ":" + n.port;
           if (
             ![n.label, n.protocol, address]
               .join(" ")

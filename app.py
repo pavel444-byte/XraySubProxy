@@ -12,7 +12,7 @@ from pathlib import Path
 from gateway import ImportErrorSafe
 from service import Service
 from sharing import Feed, FEED_PORT, WS_PORT
-from lan_preview import validate_bind
+from ipaddress import IPv4Address
 from dashboard_auth import DashboardAuth, LOGIN_HTML
 
 ASSETS = {'/' + name: ((Path(__file__).parent / 'cloud' / name).read_bytes(), mime)
@@ -40,15 +40,17 @@ class Panel(BaseHTTPRequestHandler):
     def respond(self, code, value, cookie=None):
         self.send_data(code, json.dumps(value).encode(), cookie=cookie)
 
-    def authorized(self):
-        return (self.client_address[0] == '127.0.0.1'
-                and self.headers.get('Host') == f'127.0.0.1:{self.server.server_port}'
-                and self.headers.get('Origin') in (None, f'http://127.0.0.1:{self.server.server_port}')
+    def authorized(self, require_origin=False):
+        ip, port = self.connection.getsockname()
+        host = ip if port == 80 else f'{ip}:{port}'
+        origin = self.headers.get('Origin')
+        return (self.headers.get('Host') == host
+                and (origin == f'http://{host}' or (origin is None and not require_origin))
                 and self.headers.get('Sec-Fetch-Site') in (None, 'same-origin', 'none'))
 
     def do_GET(self):
         if not self.authorized():
-            return self.respond(403, {'error': 'Local dashboard only'})
+            return self.respond(403, {'error': 'Invalid dashboard host or origin'})
         if self.path in ASSETS:
             return self.send_data(200, *ASSETS[self.path])
         authenticated = self.server.auth.authenticated(self.headers.get('Cookie'))
@@ -67,8 +69,8 @@ class Panel(BaseHTTPRequestHandler):
         return self.respond(404, {'error': 'Not found'})
 
     def do_POST(self):
-        if not self.authorized() or self.headers.get('Origin') != f'http://127.0.0.1:{self.server.server_port}':
-            return self.respond(403, {'error': 'Local dashboard only'})
+        if not self.authorized(require_origin=True):
+            return self.respond(403, {'error': 'Invalid dashboard host or origin'})
         if self.path == '/api/login':
             try:
                 size = int(self.headers.get('Content-Length', '0'))
@@ -126,8 +128,11 @@ class Panel(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--bind', default='127.0.0.1', help='Private LAN IP for client SOCKS listeners; default loopback')
-    parser.add_argument('--subnet', help='Explicit /24 or narrower private subnet, required with --bind')
+    for option, purpose in [('--bind', 'SOCKS'), ('--share-bind', 'feed and WebSocket'),
+                            ('--dashboard-bind', 'dashboard')]:
+        parser.add_argument(option, type=IPv4Address, default='127.0.0.1',
+                            help=f'{purpose} IPv4 address (default 127.0.0.1, all interfaces 0.0.0.0)')
+    parser.add_argument('--subnet', help=argparse.SUPPRESS)  # Compatibility with older commands.
     parser.add_argument('--port', type=int, default=50870, help='Local dashboard port')
     parser.add_argument('--base-port', type=int, default=11080, help='First location SOCKS port')
     parser.add_argument('--xray', default='xray', help='Path to official Xray-core binary')
@@ -140,14 +145,7 @@ def main():
                 r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}', args.share_domain):
             parser.error('Use a lowercase sharing hostname without scheme, path or port')
         if any(port == args.port or args.base_port <= port < args.base_port + 48 for port in (FEED_PORT, WS_PORT)):
-            parser.error('Sharing requires reserved loopback ports 50871 and 50872')
-    if args.bind != '127.0.0.1':
-        try:
-            validate_bind(args.bind, args.subnet or '')
-        except ValueError as exc:
-            parser.error(str(exc))
-    elif args.subnet:
-        parser.error('--subnet requires --bind')
+            parser.error('Sharing requires reserved ports 50871 and 50872')
     if not (0 <= args.port <= 65535 and 1024 <= args.base_port <= 65535 - 48):
         parser.error('Invalid dashboard or SOCKS port range')
     if not 5 <= args.refresh_minutes <= 1440:
@@ -156,16 +154,17 @@ def main():
     if not binary:
         parser.error('Xray-core binary not found; install it from https://github.com/XTLS/Xray-core/releases')
     try:
-        gateway = Service(args.bind, args.base_port, binary, args.state_dir, args.refresh_minutes, args.share_domain)
+        gateway = Service(str(args.bind), args.base_port, binary, args.state_dir, args.refresh_minutes,
+                          args.share_domain, str(args.share_bind))
         auth = DashboardAuth(args.state_dir)
         gateway.restore()
     except (ValueError, OSError, ImportErrorSafe) as exc:
         parser.error(str(exc))
-    server = ThreadingHTTPServer(('127.0.0.1', args.port), Panel)
+    server = ThreadingHTTPServer((str(args.dashboard_bind), args.port), Panel)
     server.gateway = gateway
     server.auth = auth
     if args.share_domain:
-        feed = ThreadingHTTPServer(('127.0.0.1', FEED_PORT), Feed)
+        feed = ThreadingHTTPServer((str(args.share_bind), FEED_PORT), Feed)
         feed.gateway = gateway
         threading.Thread(target=feed.serve_forever, daemon=True).start()
     stop = threading.Event()
@@ -173,7 +172,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=gateway.run_refresh_loop, args=(stop,), daemon=True).start()
-    print(f'Dashboard: http://127.0.0.1:{server.server_port}/', flush=True)
+    print(f'Dashboard: http://{args.dashboard_bind}:{server.server_port}/', flush=True)
     print(f'Local dashboard password file: {auth.path}', flush=True)
     try:
         stop.wait()

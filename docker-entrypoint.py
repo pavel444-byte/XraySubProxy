@@ -6,7 +6,7 @@ args = ['python', 'app.py', '--state-dir', '/data', '--port', os.getenv('DASHBOA
         '--refresh-minutes', os.getenv('REFRESH_MINUTES', '30')]
 if os.getenv("SHARE_DOMAIN"):
     args += ["--share-domain", os.environ["SHARE_DOMAIN"]]
-bind = os.getenv('GATEWAY_BIND', '127.0.0.1')
-if bind != '127.0.0.1':
-    args += ['--bind', bind, '--subnet', os.getenv('GATEWAY_SUBNET', '')]
+args += ['--bind', os.getenv('GATEWAY_BIND', '127.0.0.1'),
+         '--share-bind', os.getenv('SHARE_BIND', '127.0.0.1'),
+         '--dashboard-bind', os.getenv('DASHBOARD_BIND', '127.0.0.1')]
 os.execvp(args[0], args)

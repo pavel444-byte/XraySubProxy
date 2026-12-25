@@ -23,6 +23,13 @@ SS = 'ss://' + base64.urlsafe_b64encode(b'aes-256-gcm:secret@example.com:8443').
 
 
 class ParserTests(unittest.TestCase):
+    def test_independent_wildcard_listeners(self):
+        nodes, _ = gateway.parse_subscription(VLESS)
+        for socks, share in [('0.0.0.0', '127.0.0.1'), ('192.168.1.10', '0.0.0.0')]:
+            config = gateway.build_config(nodes, socks, 11080, 'password',
+                                          share_key='test', share_bind=share)
+            self.assertEqual([item['listen'] for item in config['inbounds']], [socks, share])
+
     def test_plain_and_base64(self):
         text = '\n'.join((VLESS, VMESS, TROJAN, SS, 'unsupported://example', VLESS))
         for subscription in (text, base64.b64encode(text.encode()).decode()):

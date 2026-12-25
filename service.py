@@ -42,10 +42,10 @@ class StateStore:
 
 
 class Service:
-    def __init__(self, bind, base_port, xray, state_dir, minutes=30, domain=None):
+    def __init__(self, bind, base_port, xray, state_dir, minutes=30, domain=None, share_bind='127.0.0.1'):
         self.store = StateStore(state_dir)
         saved = self.store.read() or {}
-        self.gateway = Gateway(bind, base_port, xray)
+        self.gateway = Gateway(bind, base_port, xray, share_bind)
         self.gateway.password = saved.get('password') or secrets.token_hex(24)
         self.url = saved.get('url')
         self.text = saved.get('text')

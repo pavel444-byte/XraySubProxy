@@ -242,7 +242,7 @@ def validate_routes(routes):
     return result
 
 
-def build_config(nodes, bind, base_port, password, routes=(), share_key=None):
+def build_config(nodes, bind, base_port, password, routes=(), share_key=None, share_bind='127.0.0.1'):
     inbounds, outbounds, rules = [], [], []
     for route in routes:
         target, action = route['target'], route['action']
@@ -264,7 +264,7 @@ def build_config(nodes, bind, base_port, password, routes=(), share_key=None):
         outbounds.append({'tag': tag, **node.outbound})
         rules.append({'type': 'field', 'inboundTag': [tag], 'outboundTag': tag})
     if share_key:
-        inbounds.append(sharing.inbound(nodes, share_key))
+        inbounds.append(sharing.inbound(nodes, share_key, share_bind))
         expanded = []
         for rule in rules:
             expanded.append(rule)
@@ -319,7 +319,8 @@ class Activity:
 
 
 class Gateway:
-    def __init__(self, bind, base_port, xray):
+    def __init__(self, bind, base_port, xray, share_bind='127.0.0.1'):
+        self.share_bind = share_bind
         self.bind, self.base_port, self.xray = bind, base_port, xray
         self.password = os.urandom(24).hex()
         self.share_key = None
@@ -334,7 +335,7 @@ class Gateway:
     def replace(self, text, routes=None, share_key=None):
         routes = self.routes if routes is None else routes
         nodes, skipped = parse_subscription(text)
-        config = build_config(nodes, self.bind, self.base_port, self.password, routes, share_key)
+        config = build_config(nodes, self.bind, self.base_port, self.password, routes, share_key, self.share_bind)
         with self.lock:
             # Stop the previous listener before binding the same ports. Restore it on failure.
             old_nodes, old_skipped = self.nodes, self.skipped
@@ -344,7 +345,7 @@ class Gateway:
             except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
                 if old_nodes:
                     try:
-                        self._start(build_config(old_nodes, self.bind, self.base_port, self.password, self.routes, self.share_key))
+                        self._start(build_config(old_nodes, self.bind, self.base_port, self.password, self.routes, self.share_key, self.share_bind))
                     except (OSError, subprocess.SubprocessError, RuntimeError):
                         pass
                 raise ImportErrorSafe('Xray could not start. Check the binary and available ports.') from exc

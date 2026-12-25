@@ -23,8 +23,8 @@ def profiles(nodes, key):
             for i, node in enumerate(nodes)]
 
 
-def inbound(nodes, key):
-    return {'tag': 'shared', 'listen': '127.0.0.1', 'port': WS_PORT, 'protocol': 'vless',
+def inbound(nodes, key, bind='127.0.0.1'):
+    return {'tag': 'shared', 'listen': bind, 'port': WS_PORT, 'protocol': 'vless',
             'settings': {'decryption': 'none', 'users': profiles(nodes, key)},
             'streamSettings': {'network': 'ws', 'wsSettings': {'path': '/connect'}}}
 

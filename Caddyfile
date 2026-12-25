@@ -8,14 +8,14 @@
 
 {$SHARE_DOMAIN} {
 	handle /sub/* {
-		reverse_proxy 127.0.0.1:50871
+		reverse_proxy {$GATEWAY_HOST:127.0.0.1}:50871
 	}
 	@socket {
 		path /connect
 		header Upgrade websocket
 	}
 	handle @socket {
-		reverse_proxy 127.0.0.1:50872
+		reverse_proxy {$GATEWAY_HOST:127.0.0.1}:50872
 	}
 	handle {
 		respond 404
