@@ -53,7 +53,7 @@ class ParserTests(unittest.TestCase):
         with patch('gateway.socket.getaddrinfo', return_value=[(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('1.1.1.1', 443))]):
             with patch('gateway.PinnedHTTPS') as conn:
                 conn.return_value.getresponse.return_value.status = 302
-                with self.assertRaises(gateway.ImportErrorSafe):
+                with self.assertRaisesRegex(gateway.ImportErrorSafe, 'Redirects are not followed'):
                     gateway.fetch_subscription('https://provider.example/sub')
                 self.assertEqual(conn.call_args.args[:2], ('provider.example', '1.1.1.1'))
 

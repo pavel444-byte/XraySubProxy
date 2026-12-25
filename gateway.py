@@ -73,6 +73,8 @@ def fetch_subscription(url):
             finally:
                 conn.close()
         raise ImportErrorSafe('Could not securely fetch the subscription.')
+    except ImportErrorSafe:
+        raise
     except (OSError, UnicodeError, ValueError) as exc:
         raise ImportErrorSafe('Could not securely fetch the subscription.') from exc
 
