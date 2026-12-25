@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>XraySubProxy · Local preview</title>
+<style>
+*{box-sizing:border-box}body{font:16px system-ui;color:#deebed;background:#11191e;margin:0}main{max-width:920px;margin:auto;padding:32px 20px}header{display:flex;align-items:center;justify-content:space-between;gap:12px}.tag{color:#9be8ce;border:1px solid #365e58;padding:6px 9px;border-radius:6px;font-size:12px}h1{font-size:29px;margin:0}.dim{color:#a4b6bd}section{background:#17242b;border:1px solid #2c3e46;border-radius:12px;padding:18px;margin:16px 0}h2{font-size:19px;margin:0 0 10px}.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.tile{flex:1;min-width:140px;padding:12px;background:#101a20;border-radius:8px;font-size:14px}.tile strong{display:block;font-size:27px;margin:3px 0}select,textarea,button{color:inherit;background:#0f1a20;border:1px solid #415862;border-radius:7px;padding:10px;font:inherit}button{cursor:pointer;background:#22604f}button:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid #9be8ce}textarea{width:100%;height:128px;font:13px monospace;resize:vertical}ul{list-style:none;padding:0;margin:8px 0}li{padding:9px 0;border-bottom:1px solid #30414a;display:flex;justify-content:space-between;gap:10px;align-items:center}.pill{font-size:12px;padding:3px 7px;border-radius:5px;background:#263941}#message{min-height:26px;white-space:pre-wrap}footer{font-size:13px;color:#94aab3}label{display:block;margin-bottom:6px}.small{font-size:13px}@media(max-width:420px){main{padding:20px 12px}h1{font-size:24px}button,select{width:100%}li{flex-wrap:wrap}}
+</style></head><body><main>
+<header><h1>XraySubProxy</h1><span class="tag">WEB DEMO</span></header>
+<p class="dim">Прототип панели управления. Только вымышленные каталоги и симуляция подключений. Реальный VPN, прокси, ключи и сеть здесь не используются.</p>
+<section><div class="row"><div class="tile">Профили<strong id="total">0</strong></div><div class="tile">Доступны (демо)<strong id="ready">0</strong></div><div class="tile">Активные профили<strong id="count">0 / 5</strong></div></div></section>
+<section><h2>Управление подключениями</h2><div class="row"><div><label for="client">Устройство</label><select id="client"></select></div><div><label for="location">Профиль</label><select id="location"></select></div><button id="assign">Подключить (демо)</button></div><p id="message" role="status" aria-live="polite"></p><ul id="connections"></ul></section>
+<section><h2>Каталог профилей</h2><ul id="profiles"></ul></section>
+<section><h2>Тест импорта каталога</h2><p class="small dim">В веб-демо можно загрузить только готовый пример. Реальные подписки и ключи здесь вводить нельзя; настройка разрешённого клиента выполняется локально.</p><div class="row"><button id="import">Загрузить пример</button><button id="reset">Восстановить демо</button></div></section>
+<footer>Не передаёт данные по сети, не сохраняет данные после закрытия. Лимит 5 — демонстрация ограничения, не измерение подписки. Никаких автоматических реальных подключений.</footer>
+</main><script>const MAX_LOCATIONS=100, MAX_IMPORT=64*1024;
+const protocolSet=new Set(["vless","vmess","trojan","shadowsocks","wireguard","socks"]);
+function parseCatalog(s){
+  if(typeof s!=="string"||s.length>MAX_IMPORT)throw Error("Слишком большой каталог");
+  let v;try{v=JSON.parse(s)}catch{throw Error("Некорректный JSON")}
+  if(!v||v.version!==1||!Array.isArray(v.locations)||v.locations.length<1||v.locations.length>MAX_LOCATIONS||Object.keys(v).some(k=>!["version","locations"].includes(k)))throw Error("Неизвестный формат каталога");
+  let seen=new Set();
+  return v.locations.map(x=>{
+    if(!x||Object.keys(x).some(k=>!["id","label","protocol","health"].includes(k))||typeof x.id!=="string"||!(/^[a-z0-9][a-z0-9-]{0,31}$/.test(x.id))||typeof x.label!=="string"||!x.label.trim()||x.label.length>60||!protocolSet.has(x.protocol)||!["ready","unavailable","unknown"].includes(x.health)||seen.has(x.id))throw Error("Некорректная или повторная запись");
+    seen.add(x.id);return {id:x.id,label:x.label.trim(),protocol:x.protocol,health:x.health};
+  });
+}
+function changeAssignment(state,client,location){
+  if(typeof client!=="string"||!(/^[a-zA-Z0-9 _-]{1,32}$/.test(client)))throw Error("Некорректное имя устройства");
+  if(!state.clients.includes(client))throw Error("Устройство не разрешено");
+  const found=state.locations.find(x=>x.id===location);
+  if(!found||found.health!=="ready")throw Error("Профиль недоступен");
+  let assignments=new Map(state.assignments);
+  if(!assignments.has(client)&&assignments.size>=state.limit)throw Error("Лимит подключений достигнут");
+  assignments.set(client,location);
+  return {...state,assignments};
+}
+function disconnect(state,client){const assignments=new Map(state.assignments);assignments.delete(client);return {...state,assignments};}
+function replaceCatalog(state,locations){const valid=new Set(locations.filter(x=>x.health==="ready").map(x=>x.id));return {...state,locations,assignments:new Map([...state.assignments].filter(([,id])=>valid.has(id)))};}
+function createState(locations,clients=["Main PC","MacBook","Phone","Tablet","TV","Guest"],limit=5){return {locations,clients,limit,assignments:new Map()};}
+
+const demo={version:1,locations:[
+{id:"test-01",label:"Лаборатория A",protocol:"vless",health:"ready"},
+{id:"test-02",label:"Лаборатория B",protocol:"trojan",health:"ready"},
+{id:"test-03",label:"Тест: недоступен",protocol:"wireguard",health:"unavailable"},
+{id:"test-04",label:"Тест: не проверен",protocol:"shadowsocks",health:"unknown"}]};
+const $=id=>document.getElementById(id),demoText=JSON.stringify(demo,null,2);
+let state=createState(parseCatalog(demoText));
+function addOption(el,value,label,disabled=false){const o=document.createElement("option");o.value=value;o.textContent=label;o.disabled=disabled;el.appendChild(o)}
+function render(){
+$("total").textContent=state.locations.length;$("ready").textContent=state.locations.filter(x=>x.health==="ready").length;$("count").textContent=state.assignments.size+" / "+state.limit;
+const client=$("client").value, loc=$("location").value;$("client").replaceChildren();$("location").replaceChildren();
+for(const c of state.clients)addOption($("client"),c,c);
+for(const l of state.locations)addOption($("location"),l.id,l.label,l.health!=="ready");
+if(state.clients.includes(client))$("client").value=client;if(state.locations.some(l=>l.id===loc&&l.health==="ready"))$("location").value=loc;
+$("assign").disabled=!state.locations.some(l=>l.health==="ready");
+$("profiles").replaceChildren();for(const l of state.locations){const li=document.createElement("li"),n=document.createElement("span"),p=document.createElement("span");n.textContent=l.label+" · "+l.protocol;p.className="pill";p.textContent={ready:"Готов",unavailable:"Недоступен",unknown:"Не проверен"}[l.health];li.append(n,p);$("profiles").append(li)}
+$("connections").replaceChildren();if(state.assignments.size===0){const li=document.createElement("li");li.textContent="Нет активных демонстрационных подключений";$("connections").append(li)}
+for(const [c,id] of state.assignments){const li=document.createElement("li"),n=document.createElement("span"),b=document.createElement("button");n.textContent=c+" → "+state.locations.find(l=>l.id===id).label;b.textContent="Отключить";b.addEventListener("click",()=>{state=disconnect(state,c);$("message").textContent="Отключено (симуляция).";render()});li.append(n,b);$("connections").append(li)}
+}
+$("assign").addEventListener("click",()=>{try{state=changeAssignment(state,$("client").value,$("location").value);$("message").textContent="Профиль выбран (симуляция).";render()}catch(e){$("message").textContent=e.message}});
+$("import").addEventListener("click",()=>{try{const l=parseCatalog(JSON.stringify({version:1,locations:[{id:"sample-01",label:"Пример A",protocol:"vless",health:"ready"},{id:"sample-02",label:"Пример B",protocol:"trojan",health:"unknown"}]})),old=state.assignments.size;state=replaceCatalog(state,l);$("message").textContent="Импортировано "+l.length+"; прекращено недоступных назначений: "+(old-state.assignments.size)+". (Симуляция)";render()}catch(e){$("message").textContent=e.message}});
+$("reset").addEventListener("click",()=>{state=createState(parseCatalog(demoText));$("message").textContent="Демо восстановлено.";render()});render();
+</script></body></html>

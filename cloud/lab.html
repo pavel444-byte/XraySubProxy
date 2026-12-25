@@ -1,0 +1,21 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>XraySubProxy • Cloud lab</title><style>
+body{margin:0;background:#101a20;color:#deebed;font:16px system-ui}main{max-width:760px;margin:auto;padding:28px 20px}h1{margin:0}section{background:#17252b;border:1px solid #344650;border-radius:12px;padding:18px;margin:18px 0}.row{display:flex;gap:16px;flex-wrap:wrap}.tile{background:#101a20;min-width:120px;flex:1;padding:12px;border-radius:8px}.tile b{display:block;font-size:24px;color:#9ce4cd}button{background:#22604f;border:1px solid #609f8c;border-radius:8px;color:white;font:inherit;padding:12px;cursor:pointer}button:disabled{opacity:.5}pre{white-space:pre-wrap;background:#101a20;padding:12px;word-break:break-word}p{color:#b3c8cd}
+</style><main><h1>XraySubProxy · лаборатория</h1><p>Облачный тест панели на Vercel. Работает независимо от Mac. Запрашивает фиксированный тестовый JSON по HTTPS; это не VPN и не прокси для интернета.</p><section><h2>Настоящий HTTPS-запрос</h2><div class="row"><div class="tile">Запросы <b id="requests">—</b></div><div class="tile">Успешные <b id="success">—</b></div><div class="tile">Последняя задержка <b id="latency">—</b></div></div><p>Панель → HTTPS → тестовый JSON на Vercel → панель. Счётчики только для текущей вкладки.</p><button id="probe">Проверить передачу</button><pre id="result" aria-live="polite">Отправь тестовый запрос.</pre></section><p>Только фиктивные данные. Не нужны Mac, локальный процесс или подписка.</p></main><script>
+const $=id=>document.getElementById(id);
+let attempts=0,success=0,last=null;
+function status(){$('requests').textContent=attempts;$('success').textContent=success;$('latency').textContent=last===null?'—':last.toFixed(2)+' ms'}
+$('probe').addEventListener('click',async()=>{
+ if($('probe').disabled)return;
+ $('probe').disabled=true; attempts++; const start=performance.now();
+ try{
+  const response=await fetch('/fixture.json',{cache:'no-store',credentials:'omit',redirect:'error',signal:AbortSignal.timeout(8000)});
+  if(!response.ok)throw Error('HTTP '+response.status);
+  const value=await response.json();
+  if(value.source!=='vercel-static-fixture'||value.message!=='Hello from the hosted test file')throw Error('Некорректный ответ');
+  last=performance.now()-start; success++;
+  $('result').textContent=JSON.stringify({...value,latency_ms:Number(last.toFixed(2))},null,2);
+ }catch(e){last=null;$('result').textContent='Проверка не прошла: '+e.message}
+ finally{status();$('probe').disabled=false}
+});
+status();
+</script></html>
