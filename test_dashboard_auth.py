@@ -104,6 +104,16 @@ class PanelTests(unittest.TestCase):
         if cookie:headers['Cookie']=cookie
         return self.request(path,'POST',headers,json.dumps(value))
 
+    def test_published_dashboard(self):
+        self.server.server_address = ('0.0.0.0', self.server.server_port)
+        host = f'192.168.0.120:{self.server.server_port}'
+        headers = {'Host': host, 'Origin': f'http://{host}'}
+        self.assertEqual(self.request('/', headers=headers)[0], 200)
+        for invalid in ('evil.example', '192.168.0.120:1'):
+            self.assertEqual(self.request('/', headers={'Host': invalid})[0], 403)
+        headers['Origin'] = 'http://192.168.0.121'
+        self.assertEqual(self.request('/', headers=headers)[0], 403)
+
     def sign_in(self):
         code,body,headers=self.post('/api/login',{'password':self.server.auth.path.read_text().strip()})
         self.assertEqual(code,200)

@@ -42,6 +42,12 @@ class Panel(BaseHTTPRequestHandler):
 
     def authorized(self, require_origin=False):
         ip, port = self.connection.getsockname()
+        # Docker DNAT preserves the browser's IPv4 Host, not the socket's IP.
+        if self.server.server_address[0] == '0.0.0.0':
+            try:
+                ip = str(IPv4Address(self.headers.get('Host', '').partition(':')[0]))
+            except ValueError:
+                return False
         host = ip if port == 80 else f'{ip}:{port}'
         origin = self.headers.get('Origin')
         return (self.headers.get('Host') == host

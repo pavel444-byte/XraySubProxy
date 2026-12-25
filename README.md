@@ -2,6 +2,17 @@
 
 A local Xray-core gateway for sharing an HTTPS subscription across devices. Paste a provider subscription URL into the dashboard; each supported server becomes an **authenticated SOCKS5 endpoint on its own port**. Multiple clients can connect to the **same port and location concurrently**. Xray-core handles traffic directly; the Python dashboard is not on the data path.
 
+## Docker Desktop and isolated Docker hosts
+
+If the gateway starts but the host refuses connections, use Docker port publishing. Add these lines to the project `.env` on macOS or Linux, then run `docker compose up -d --build --force-recreate`. On Windows use a semicolon between the two file names.
+
+```dotenv
+COMPOSE_FILE=compose.yaml:compose.bridge.yaml
+DASHBOARD_BIND=0.0.0.0
+```
+
+Open `http://<server-LAN-IP>:50870/` on a trusted network. This publishes the dashboard on all IPv4 interfaces. Set the bind to a specific host IP to restrict it. The bind variables control host port publishing in this mode. The container listens on all interfaces internally. Keep untrusted containers off its network. SOCKS and sharing default to host loopback. Docker reserves TCP ports 11080–11127 and 50871–50872 even when idle. If changing `BASE_PORT`, set `LAST_PORT` to 47 above it. The bundled host-network Caddy setup below assumes native Linux.
+
 ## Run with Docker Compose
 
 Linux host networking keeps each location on its own port without pre-publishing up to 48 ports. Docker Engine with the Compose plugin is required.

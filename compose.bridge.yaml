@@ -1,0 +1,12 @@
+# Use when host networking stops at a Docker VM or rootless namespace.
+services:
+  gateway:
+    network_mode: bridge
+    environment:
+      DASHBOARD_BIND: 0.0.0.0
+      GATEWAY_BIND: 0.0.0.0
+      SHARE_BIND: 0.0.0.0
+    ports:
+      - "${DASHBOARD_BIND:-127.0.0.1}:${DASHBOARD_PORT:-50870}:${DASHBOARD_PORT:-50870}"
+      - "${GATEWAY_BIND:-127.0.0.1}:${BASE_PORT:-11080}-${LAST_PORT:-11127}:${BASE_PORT:-11080}-${LAST_PORT:-11127}"
+      - "${SHARE_BIND:-127.0.0.1}:50871-50872:50871-50872"
