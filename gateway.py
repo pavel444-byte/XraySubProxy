@@ -30,8 +30,30 @@ def _base64(value):
     return base64.b64decode(value + '=' * (-len(value) % 4), altchars=b'-_', validate=True)
 
 
-def _public(address):
-    return ipaddress.ip_address(address).is_global
+# Private LANs, carrier/VPN networks and synthetic DNS used by TUN clients.
+_PRIVATE_FEEDS = tuple(map(ipaddress.ip_network, (
+    '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10',
+    '198.18.0.0/15', 'fc00::/7',
+)))
+
+
+def _subscription_addresses(hostname):
+    trusted = {name.strip().lower() for name in
+               os.getenv('PRIVATE_SUBSCRIPTION_HOSTS', '').split(',') if name.strip()}
+    addresses = []
+    for info in socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM):
+        ip = ipaddress.ip_address(info[4][0])
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        if ip.is_global and not ip.is_multicast:
+            addresses.append(str(ip))
+        elif hostname in trusted and any(ip in network for network in _PRIVATE_FEEDS):
+            addresses.append(str(ip))
+    if not addresses:
+        raise ImportErrorSafe(
+            'DNS returned no usable subscription address. Check DNS or add the exact trusted '
+            'LAN or VPN hostname to PRIVATE_SUBSCRIPTION_HOSTS in .env and recreate the gateway.')
+    return sorted(set(addresses))[:8]
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):
@@ -54,10 +76,7 @@ def fetch_subscription(url):
             or parsed.port not in (None, 443) or parsed.fragment or len(url) > 4096):
         raise ImportErrorSafe('Use a standard HTTPS subscription URL without embedded credentials.')
     try:
-        addresses = {info[4][0] for info in socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)}
-        if not addresses or not all(map(_public, addresses)):
-            raise ImportErrorSafe('Subscription host must resolve only to public IP addresses.')
-        for address in sorted(addresses)[:8]:
+        for address in _subscription_addresses(parsed.hostname):
             conn = PinnedHTTPS(parsed.hostname, address, 8)
             try:
                 conn.request('GET', urllib.parse.urlunsplit(('', '', parsed.path or '/', parsed.query, '')),
@@ -72,7 +91,7 @@ def fetch_subscription(url):
                     raise ImportErrorSafe('Subscription exceeds 256 KiB.')
                 return body.decode('utf-8-sig')
             except (OSError, http.client.HTTPException):
-                # Retry only connection/transport failures against another validated public IP.
+                # Retry only connection/transport failures against another validated IP.
                 pass
             finally:
                 conn.close()

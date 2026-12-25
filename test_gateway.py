@@ -66,6 +66,28 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(conn.call_args.args[:2], ('provider.example', '1.1.1.1'))
 
 
+    def test_mixed_dns_uses_only_eligible_addresses(self):
+        answers = [(socket.AF_INET, socket.SOCK_STREAM, 0, '', (ip, 443))
+                   for ip in ('127.0.0.1', '10.0.0.1', '8.8.8.8', '169.254.169.254')]
+        with patch('gateway.socket.getaddrinfo', return_value=answers), patch.dict(
+                os.environ, PRIVATE_SUBSCRIPTION_HOSTS='other.test, Provider.Example'):
+            self.assertEqual(gateway._subscription_addresses('sub.provider.example'), ['8.8.8.8'])
+            self.assertEqual(gateway._subscription_addresses('provider.example'), ['10.0.0.1', '8.8.8.8'])
+
+    def test_private_subscription_requires_exact_host_and_keeps_tls_name(self):
+        answer = (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('198.18.1.2', 443))
+        with patch('gateway.socket.getaddrinfo', return_value=[answer]), patch.dict(
+                os.environ, PRIVATE_SUBSCRIPTION_HOSTS='feed.test'), patch('gateway.PinnedHTTPS') as conn:
+            with self.assertRaisesRegex(gateway.ImportErrorSafe, 'PRIVATE_SUBSCRIPTION_HOSTS'):
+                gateway.fetch_subscription('https://other.test/sub')
+            conn.assert_not_called()
+            response = conn.return_value.getresponse.return_value
+            response.status = 200
+            response.getheader.return_value = '4'
+            response.read.return_value = b'test'
+            self.assertEqual(gateway.fetch_subscription('https://feed.test/sub'), 'test')
+            conn.assert_called_once_with('feed.test', '198.18.1.2', 8)
+
     def test_public_address_fallback_without_redirects(self):
         addresses = [(socket.AF_INET6, socket.SOCK_STREAM, 0, '', ('2001:4860:4860::8888', 443, 0, 0)),
                      (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('8.8.8.8', 443))]
