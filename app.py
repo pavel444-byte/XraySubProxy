@@ -2,6 +2,7 @@
 """Local subscription gateway dashboard. Xray-core handles all client traffic."""
 import argparse
 import json
+import re
 import shutil
 import signal
 import threading
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from gateway import ImportErrorSafe
 from service import Service
+from sharing import Feed, FEED_PORT, WS_PORT
 from lan_preview import validate_bind
 
 ASSETS = {'/' + name: ((Path(__file__).parent / 'cloud' / name).read_bytes(), mime)
@@ -66,7 +68,7 @@ class Panel(BaseHTTPRequestHandler):
                 return self.respond(200, self.server.gateway.refresh())
             except ImportErrorSafe as exc:
                 return self.respond(400, {'error': str(exc)})
-        if self.path not in ('/api/import', '/api/settings', '/api/activity'):
+        if self.path not in ('/api/import', '/api/settings', '/api/activity', '/api/share'):
             return self.respond(404, {'error': 'Not found'})
         try:
             size = int(self.headers.get('Content-Length', '0'))
@@ -76,6 +78,8 @@ class Panel(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(size))
             if not isinstance(data, dict):
                 raise ValueError
+            if self.path == '/api/share':
+                return self.respond(200, self.server.gateway.share(data['command']))
             if self.path == '/api/settings':
                 return self.respond(200, self.server.gateway.configure(data))
             if self.path == '/api/activity':
@@ -103,7 +107,14 @@ def main():
     parser.add_argument('--xray', default='xray', help='Path to official Xray-core binary')
     parser.add_argument('--state-dir', default='~/.local/share/xraysubproxy', help='Private directory for saved subscription and credentials')
     parser.add_argument('--refresh-minutes', type=int, default=30, help='Automatic subscription refresh interval')
+    parser.add_argument('--share-domain', help='Dedicated HTTPS hostname behind Caddy')
     args = parser.parse_args()
+    if args.share_domain:
+        if len(args.share_domain) > 253 or not re.fullmatch(
+                r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}', args.share_domain):
+            parser.error('Use a lowercase sharing hostname without scheme, path or port')
+        if any(port == args.port or args.base_port <= port < args.base_port + 48 for port in (FEED_PORT, WS_PORT)):
+            parser.error('Sharing requires reserved loopback ports 50871 and 50872')
     if args.bind != '127.0.0.1':
         try:
             validate_bind(args.bind, args.subnet or '')
@@ -119,12 +130,16 @@ def main():
     if not binary:
         parser.error('Xray-core binary not found; install it from https://github.com/XTLS/Xray-core/releases')
     try:
-        gateway = Service(args.bind, args.base_port, binary, args.state_dir, args.refresh_minutes)
+        gateway = Service(args.bind, args.base_port, binary, args.state_dir, args.refresh_minutes, args.share_domain)
         gateway.restore()
     except (ValueError, OSError, ImportErrorSafe) as exc:
         parser.error(str(exc))
     server = ThreadingHTTPServer(('127.0.0.1', args.port), Panel)
     server.gateway = gateway
+    if args.share_domain:
+        feed = ThreadingHTTPServer(('127.0.0.1', FEED_PORT), Feed)
+        feed.gateway = gateway
+        threading.Thread(target=feed.serve_forever, daemon=True).start()
     stop = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: stop.set())
     signal.signal(signal.SIGTERM, lambda *_: stop.set())
@@ -136,6 +151,9 @@ def main():
     finally:
         server.shutdown()
         server.server_close()
+        if args.share_domain:
+            feed.shutdown()
+            feed.server_close()
         gateway.stop()
 
 

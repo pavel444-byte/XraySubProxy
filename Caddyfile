@@ -1,0 +1,23 @@
+{
+	admin off
+	auto_https disable_redirects
+	log {
+		exclude http.log.access http.log.error
+	}
+}
+
+{$SHARE_DOMAIN} {
+	handle /sub/* {
+		reverse_proxy 127.0.0.1:50871
+	}
+	@socket {
+		path /connect
+		header Upgrade websocket
+	}
+	handle @socket {
+		reverse_proxy 127.0.0.1:50872
+	}
+	handle {
+		respond 404
+	}
+}

@@ -25,8 +25,8 @@
             <small>01 / Gateway console</small>
             <h1>One link.<br /><em>Every exit.</em></h1>
             <p id="intro">
-              Import a trusted HTTPS subscription to create a shared
-              SOCKS5 port for each supported location.
+              Import a trusted HTTPS subscription to create a shared SOCKS5 port
+              for each supported location.
             </p>
             <form id="import">
               <input
@@ -86,6 +86,25 @@
       <section id="locations" hidden>
         <small>02 / Shared SOCKS5</small>
         <h2>Client <em>access.</em></h2>
+        <article>
+          <small>VPN app / All locations</small>
+          <h3>One HTTPS subscription.</h3>
+          <p id="share-status"></p>
+          <div class="actions" id="share-controls" hidden>
+            <button class="primary" id="share-copy">
+              Copy HTTPS subscription
+            </button>
+            <button id="share-enable">Enable sharing</button>
+            <button class="secondary" id="share-rotate">Rotate link</button>
+            <button class="secondary" id="share-revoke">Revoke access</button>
+          </div>
+          <input
+            id="share-url"
+            hidden
+            readonly
+            aria-label="Private HTTPS subscription link"
+          />
+        </article>
         <div class="dark">
           <div class="row">
             <h3 id="bind"></h3>
@@ -116,7 +135,7 @@
         <small>03 / Live connection monitor</small>
         <h2>Request <em>stream.</em></h2>
         <p>
-          Capture the last 200 SOCKS connection decisions across all clients in
+          Capture the last 200 connection decisions across all clients in
           memory. Destinations are visible to local operators until cleared or
           stopped. A decision does not confirm delivery.
         </p>
@@ -263,6 +282,24 @@
         $("password").textContent = "";
         $("reveal").textContent = "Show password";
       }
+      function hideLink() {
+        $("share-url").value = "";
+        $("share-url").hidden = true;
+      }
+      function renderSharing(s) {
+        $("share-controls").hidden = !s.domain || !s.subscription_saved;
+        $("share-enable").hidden = s.sharing;
+        for (const id of ["share-copy", "share-rotate", "share-revoke"])
+          $(id).hidden = !s.sharing;
+        if (!s.sharing) hideLink();
+        $("share-status").textContent = !s.domain
+          ? "Set SHARE_DOMAIN and enable HTTPS on your server to share a subscription."
+          : !s.subscription_saved
+            ? "Import a provider subscription first."
+            : s.sharing
+              ? "Paste the private link into a client that supports VLESS subscriptions. Anyone with the link can connect. Rotate or revoke to invalidate downloaded profiles."
+              : "Turn on sharing to issue one link for all current locations. Enabling it restarts active connections.";
+      }
       function navigate() {
         const links = [...document.querySelectorAll("nav a")];
         const current = links.find((a) => a.hash === location.hash) || links[0];
@@ -271,7 +308,8 @@
           a.classList.toggle("active", a === current);
         }
         hidePassword();
-        activity = {enabled:false,events:[]};
+        hideLink();
+        activity = { enabled: false, events: [] };
         renderEvents();
         window.scrollTo({ top: 0, behavior: "instant" });
         poll();
@@ -279,6 +317,7 @@
       function render(s) {
         const prev = state;
         state = s;
+        renderSharing(s);
         $("status").className = s.running ? "badge online" : "badge";
         $("status").textContent = s.running
           ? "Online"
@@ -370,7 +409,10 @@
               "span",
               `${e.host.includes(":") ? "[" + e.host + "]" : e.host}:${e.port}`,
             ),
-            element("small", "Port " + e.listener),
+            element(
+              "small",
+              e.listener === "HTTPS" ? "HTTPS" : "Port " + e.listener,
+            ),
             element("small", e.action, "tag"),
             button("Create rule ↗", () => {
               $("target").value = e.host;
@@ -505,8 +547,7 @@
         $("target").value = "";
         renderRules();
       };
-      $("save").onclick = () =>
-        change("settings", { routes: draft });
+      $("save").onclick = () => change("settings", { routes: draft });
       $("reset").onclick = () => {
         if (!busy) resetRules();
       };
@@ -526,6 +567,36 @@
           }
         } catch {
           notify("Password unavailable.");
+        }
+      };
+      $("share-enable").onclick = () => change("share", { command: "enable" });
+      for (const command of ["rotate", "revoke"])
+        $("share-" + command).onclick = () => {
+          if (
+            confirm(
+              "Invalidate the current link and profiles? Active connections will be interrupted.",
+            )
+          ) {
+            hideLink();
+            change("share", { command });
+          }
+        };
+      $("share-copy").onclick = async () => {
+        if (busy) return;
+        try {
+          const { url } = await api("share", { command: "copy" });
+          if ($("locations").hidden) return;
+          try {
+            await navigator.clipboard.writeText(url);
+            notify("Private link copied", true);
+          } catch {
+            $("share-url").hidden = false;
+            $("share-url").value = url;
+            $("share-url").select();
+            notify("Copy the selected private link.");
+          }
+        } catch (e) {
+          notify(e.message);
         }
       };
       window.onhashchange = navigate;

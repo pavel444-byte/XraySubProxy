@@ -16,6 +16,8 @@ import urllib.parse
 from collections import deque
 from dataclasses import dataclass
 
+import sharing
+
 MAX_BYTES = 256 * 1024
 MAX_NODES = 48
 
@@ -240,7 +242,7 @@ def validate_routes(routes):
     return result
 
 
-def build_config(nodes, bind, base_port, password, routes=()):
+def build_config(nodes, bind, base_port, password, routes=(), share_key=None):
     inbounds, outbounds, rules = [], [], []
     for route in routes:
         target, action = route['target'], route['action']
@@ -261,7 +263,16 @@ def build_config(nodes, bind, base_port, password, routes=()):
                          'settings': {'auth': 'password', 'users': [{'user': 'proxy', 'pass': password}], 'udp': False}})
         outbounds.append({'tag': tag, **node.outbound})
         rules.append({'type': 'field', 'inboundTag': [tag], 'outboundTag': tag})
-    if routes:
+    if share_key:
+        inbounds.append(sharing.inbound(nodes, share_key))
+        expanded = []
+        for rule in rules:
+            expanded.append(rule)
+            if 'inboundTag' in rule:
+                index = rule['outboundTag'].split('-')[1]
+                expanded.append({**rule, 'inboundTag': ['shared'], 'user': [f'exit-{index}@gateway.local']})
+        rules = expanded + [{'type': 'field', 'inboundTag': ['shared'], 'outboundTag': 'block'}]
+    if routes or share_key:
         outbounds.extend([{'tag': 'block', 'protocol': 'blackhole'},
                           {'tag': 'direct', 'protocol': 'freedom', 'settings': {'firewall': [
                               {'action': 'block', 'ip': PRIVATE_RANGES, 'delay': 0}]}}])
@@ -271,7 +282,7 @@ def build_config(nodes, bind, base_port, password, routes=()):
 
 class Activity:
     accepted = re.compile(rb' from \S+ accepted tcp:(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]{1,253}):(\d{1,5}) '
-                          rb'\[location-(\d+) (?:->|>>) (direct|block|location-\d+)\]')
+                          rb'\[(?:location-(\d+)|(shared)) (?:->|>>) (direct|block|location-\d+)\]')
 
     def __init__(self, base_port):
         self.base_port = base_port
@@ -294,12 +305,13 @@ class Activity:
                     continue
                 match = self.accepted.search(line)
                 if match:
-                    host, port, index, tag = match.groups()
+                    host, port, index, shared, tag = match.groups()
                     with self.lock:
                         if self.enabled:
                             self.events.appendleft(dict(time=int(time.time()), host=host.decode().strip('[]'),
-                                                        port=int(port), listener=self.base_port + int(index),
-                                                        action='proxy' if tag.startswith(b'location-') else tag.decode()))
+                                                        port=int(port), listener='HTTPS' if shared else self.base_port + int(index),
+                                                        action='proxy' if tag.startswith(b'location-') else tag.decode(),
+                                                        exit_port=self.base_port + int(tag[9:]) if tag.startswith(b'location-') else None))
 
     def snapshot(self):
         with self.lock:
@@ -310,6 +322,7 @@ class Gateway:
     def __init__(self, bind, base_port, xray):
         self.bind, self.base_port, self.xray = bind, base_port, xray
         self.password = os.urandom(24).hex()
+        self.share_key = None
         self.activity = Activity(base_port)
         self.routes = []
         self.nodes = []
@@ -318,10 +331,10 @@ class Gateway:
         self.config_path = None
         self.lock = threading.Lock()
 
-    def replace(self, text, routes=None):
+    def replace(self, text, routes=None, share_key=None):
         routes = self.routes if routes is None else routes
         nodes, skipped = parse_subscription(text)
-        config = build_config(nodes, self.bind, self.base_port, self.password, routes)
+        config = build_config(nodes, self.bind, self.base_port, self.password, routes, share_key)
         with self.lock:
             # Stop the previous listener before binding the same ports. Restore it on failure.
             old_nodes, old_skipped = self.nodes, self.skipped
@@ -331,10 +344,11 @@ class Gateway:
             except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
                 if old_nodes:
                     try:
-                        self._start(build_config(old_nodes, self.bind, self.base_port, self.password, self.routes))
+                        self._start(build_config(old_nodes, self.bind, self.base_port, self.password, self.routes, self.share_key))
                     except (OSError, subprocess.SubprocessError, RuntimeError):
                         pass
                 raise ImportErrorSafe('Xray could not start. Check the binary and available ports.') from exc
+            self.share_key = share_key
             self.nodes, self.skipped, self.routes = nodes, skipped, routes
             return self.status()
 

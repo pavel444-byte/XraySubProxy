@@ -1,6 +1,7 @@
 """Offline gateway regression tests. Optional live Xray test: XRAY_BIN=/path/to/xray."""
 import base64
 import concurrent.futures
+from contextlib import closing
 import http.client
 import json
 import os
@@ -171,7 +172,7 @@ class PersistenceTests(unittest.TestCase):
             self.assertNotIn('sensitive', json.dumps(second.status()))
             with patch.object(second.gateway, 'replace') as restore:
                 second.restore()
-                restore.assert_called_once_with(VLESS)
+                restore.assert_called_once_with(VLESS, [], None)
             self.assertEqual(os.stat(second.store.path).st_mode & 0o777, 0o600)
             self.assertEqual(os.stat(directory).st_mode & 0o777, 0o700)
 
@@ -197,6 +198,101 @@ class PersistenceTests(unittest.TestCase):
 
 @unittest.skipUnless(os.getenv('XRAY_BIN'), 'Set XRAY_BIN to test real Xray-core SOCKS listeners')
 class XrayTests(unittest.TestCase):
+    def test_shared_profiles_route_to_distinct_locations(self):
+        import time
+        from urllib.parse import urlsplit
+        import sharing
+        with tempfile.TemporaryDirectory() as directory, socket.socket() as reserved:
+            reserved.bind(('127.0.0.1', 0))
+            ws_port = reserved.getsockname()[1]
+            reserved.close()
+            with socket.socket() as socks:
+                socks.bind(('127.0.0.1', 0))
+                base_port = socks.getsockname()[1]
+            with socket.socket() as client_sock:
+                client_sock.bind(('127.0.0.1', 0))
+                client_port = client_sock.getsockname()[1]
+            instance = service.Service('127.0.0.1', base_port, os.environ['XRAY_BIN'], directory,
+                                       domain='vpn.example.org')
+            text = VLESS + '\n' + TROJAN
+            with patch.object(sharing, 'WS_PORT', ws_port), patch('service.fetch_subscription', return_value=text):
+                try:
+                    instance.import_url('https://provider.example/sub')
+                    instance.share('enable')
+                    url = instance.share('copy')['url']
+                    feed = app.ThreadingHTTPServer(('127.0.0.1', 0), sharing.Feed)
+                    feed.gateway = instance
+                    thread = threading.Thread(target=feed.serve_forever, daemon=True)
+                    thread.start()
+
+                    def get(path):
+                        with closing(http.client.HTTPConnection('127.0.0.1', feed.server_port, timeout=3)) as conn:
+                            conn.request('GET', path)
+                            response = conn.getresponse()
+                            return response.status, response.read()
+
+                    try:
+                        status, body = get(urlsplit(url).path)
+                        self.assertEqual(status, 200)
+                        links = base64.b64decode(body).decode().splitlines()
+                        self.assertEqual(len(links), 2)
+                        parsed = [gateway.parse_link(link) for link in links]
+                        self.assertTrue(all(node.outbound['settings']['address'] == 'vpn.example.org' for node in parsed))
+                        self.assertNotIn('provider-secret', json.dumps(instance.status()))
+                        self.assertNotIn(url, json.dumps(instance.status()))
+                        self.assertEqual(get('/api/credentials')[0], 404)
+                        self.assertEqual(get('/sub/invalid')[0], 404)
+
+                        instance.stop()
+                        instance.restore()
+                        self.assertEqual(instance.share('copy')['url'], url)
+                        instance.gateway.activity.manage('start')
+
+                        def attempt(profile, expected, denied=False):
+                            client = gateway.Gateway('127.0.0.1', client_port, os.environ['XRAY_BIN'])
+                            config = gateway.build_config([profile], '127.0.0.1', client_port, client.password)
+                            config['outbounds'][0]['settings'].update(address='127.0.0.1', port=ws_port)
+                            config['outbounds'][0]['streamSettings'] = {'network': 'ws', 'wsSettings': {'path': '/connect'}}
+                            try:
+                                client._start(config)
+                                with socket.create_connection(('127.0.0.1', client_port), timeout=3) as sock:
+                                    sock.sendall(b'\x05\x01\x02')
+                                    self.assertEqual(sock.recv(2), b'\x05\x02')
+                                    sock.sendall(b'\x01\x05proxy\x30' + client.password.encode())
+                                    self.assertEqual(sock.recv(2), b'\x01\x00')
+                                    data = expected.encode()
+                                    sock.sendall(b'\x05\x01\x00\x03' + bytes([len(data)]) + data + b'\x01\xbb')
+                                    sock.recv(10)
+                                    sock.sendall(b'fixture')
+                                    for _ in range(100 if not denied else 20):
+                                        if any(event['host'] == expected for event in instance.gateway.activity.snapshot()["events"]):
+                                            return True
+                                        time.sleep(.02)
+                                    return False
+                            finally:
+                                client.stop()
+
+                        for i, profile in enumerate(parsed):
+                            expected = f'fixture-{i}.test'
+                            config = gateway.build_config(instance.gateway.nodes, '127.0.0.1', base_port,
+                                                          instance.gateway.password, share_key=instance.share_key)
+                            self.assertIn({'type': 'field', 'inboundTag': ['shared'], 'user': [f'exit-{i}@gateway.local'],
+                                           'outboundTag': f'location-{i}'}, config['routing']['rules'])
+                            self.assertTrue(attempt(profile, expected))
+                            event = instance.gateway.activity.snapshot()['events'][0]
+                            self.assertEqual((event['listener'], event['exit_port']), ('HTTPS', base_port + i))
+                        instance.share('rotate')
+                        self.assertEqual(get(urlsplit(url).path)[0], 404)
+                        self.assertFalse(attempt(parsed[0], 'old-profile.test', denied=True))
+                        rotated = instance.share('copy')['url']
+                        self.assertEqual(get(urlsplit(rotated).path)[0], 200)
+                        instance.share('revoke')
+                        self.assertEqual(get(urlsplit(rotated).path)[0], 404)
+                    finally:
+                        feed.shutdown()
+                        feed.server_close()
+                finally:
+                    instance.stop()
     def test_decisions(self):
         import time
         with socket.socket() as reserved:

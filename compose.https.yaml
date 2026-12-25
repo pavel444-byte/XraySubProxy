@@ -1,0 +1,12 @@
+services:
+  https:
+    image: caddy:2.10.2-alpine
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      SHARE_DOMAIN: ${SHARE_DOMAIN:?Set a dedicated hostname in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+volumes:
+  certificates:
