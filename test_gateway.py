@@ -83,6 +83,10 @@ class DashboardTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.server = app.ThreadingHTTPServer(('127.0.0.1', 0), app.Panel)
         self.server.gateway = service.Service('127.0.0.1', 11080, '/not/used', self.temp.name)
+        self.server.auth = app.DashboardAuth(self.temp.name)
+        code, token = self.server.auth.login(self.server.auth.path.read_text().strip())
+        self.assertEqual(code, 200)
+        self.cookie = 'xraysubproxy_admin=' + token
         self.worker = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.worker.start()
 
@@ -94,7 +98,7 @@ class DashboardTests(unittest.TestCase):
     def get(self, path, method='GET', headers=None, body=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=3)
         try:
-            conn.request(method, path, body=body, headers=headers or {})
+            conn.request(method, path, body=body, headers={'Cookie': self.cookie, **(headers or {})})
             response = conn.getresponse()
             return response.status, response.read()
         finally:
