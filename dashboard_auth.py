@@ -7,7 +7,6 @@ import stat
 import threading
 import time
 from collections import deque
-from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 
 COOKIE = "xraysubproxy_admin"
@@ -30,10 +29,18 @@ message=document.getElementById('message');
 async function login(){
  if(enter.disabled)return;
  enter.disabled=true;
+ message.textContent='Signing in...';
  try{
   const response=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:password.value})});
   password.value='';
-  if(response.ok){location.replace('/');return}
+  if(response.ok){
+   const session=await fetch('/api/session',{cache:'no-store'});
+   if(session.ok){location.replace('/');return}
+   message.textContent=session.status===401
+    ? 'Password accepted, but the session cookie was missing or expired. Allow cookies for this site and try again.'
+    : 'Could not verify the session. Please try again.';
+   return;
+  }
   const result=await response.json();message.textContent=result.error||'Sign-in failed';
  }catch{message.textContent='Dashboard unavailable'}
  finally{enter.disabled=false;password.focus()}
@@ -100,14 +107,13 @@ class DashboardAuth:
 
     @staticmethod
     def token(cookie_header):
-        if not cookie_header or len(cookie_header) > 4096:
-            return None
-        try:
-            jar = SimpleCookie()
-            jar.load(cookie_header)
-            return jar[COOKIE].value if COOKIE in jar else None
-        except (CookieError, ValueError):
-            return None
+        # Cookies are shared across ports. Other apps on this host can send
+        # large values or names that Python's SimpleCookie rejects.
+        for item in (cookie_header or '').split(';'):
+            name, _, value = item.strip().partition('=')
+            if name == COOKIE and len(value) == 43:  # token_urlsafe(32)
+                return value
+        return None
 
     def authenticated(self, cookie_header):
         token = self.token(cookie_header)

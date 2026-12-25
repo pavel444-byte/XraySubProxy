@@ -134,12 +134,23 @@ class PanelTests(unittest.TestCase):
     def test_login_logout_and_session_reuse(self):
         cookie=self.sign_in()
         self.assertEqual(self.request('/',headers={'Cookie':cookie})[0],200)
-        self.assertIn(b'Gateway console',self.request('/',headers={'Cookie':cookie})[1])
+        self.assertEqual(self.request('/',headers={'Cookie':cookie})[1], self.panel.INDEX)
         self.assertEqual(self.request('/api/status',headers={'Cookie':cookie})[0],200)
         self.assertEqual(self.request('/api/credentials',headers={'Cookie':cookie})[0],200)
         self.assertEqual(self.post('/api/logout',{},cookie)[0],200)
         self.assertEqual(self.request('/api/credentials',headers={'Cookie':cookie})[0],401)
         self.assertEqual(self.request('/api/status',headers={'Cookie':f'{COOKIE}=invented'})[0],401)
+
+    def test_session_with_unrelated_cookies(self):
+        cookie = self.sign_in()
+        self.assertEqual(self.request('/api/session')[0], 401)
+        for other in ('a=' + 'x'*2500 + '; b=' + 'y'*2500, 'app[key]=value'):
+            for header in (f'{other}; {cookie}', f'{cookie}; {other}'):
+                headers = {'Cookie': header}
+                self.assertEqual(self.request('/api/session', headers=headers)[0], 200)
+                self.assertEqual(self.request('/', headers=headers)[1], self.panel.INDEX)
+        self.assertEqual(self.post('/api/logout', {}, header)[0], 200)
+        self.assertEqual(self.request('/api/session', headers=headers)[0], 401)
 
     def test_login_rejects_invalid_requests(self):
         self.assertEqual(self.post('/api/login',{'password':123})[0],400)

@@ -64,6 +64,8 @@ class Panel(BaseHTTPRequestHandler):
             return self.send_data(200, INDEX if authenticated else LOGIN_HTML, 'text/html; charset=utf-8')
         if not authenticated:
             return self.respond(401, {'error': 'Dashboard sign-in required'})
+        if self.path == '/api/session':
+            return self.respond(200, {'ok': True})
         if self.path == '/api/credentials':
             with self.server.gateway.lock:
                 return self.respond(200, {'password': self.server.gateway.gateway.password})
