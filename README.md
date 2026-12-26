@@ -38,7 +38,9 @@ Supported inputs: plain-text or base64 lists of `vless://`, `vmess://`, `trojan:
 
 For example, paste `https://provider.example:8443/sub/your-token?format=vless` with your provider’s actual hostname and private path. The gateway saves the original link for refreshes. No domain list or Docker restart is needed to change providers. Importing a new subscription replaces the previous one after validation.
 
-Only import trusted links. The gateway prefers public DNS answers and also accepts LAN, VPN and synthetic DNS addresses for the original hostname. Redirects to other hosts require a public address. Loopback and link-local addresses stay blocked. Your gateway must be able to reach the provider through its own network.
+Only import trusted links. The gateway tries public DNS answers first. Some VPNs return synthetic addresses in `240.0.0.0/4` that work only through the VPN. The importer accepts these DNS mappings for HTTPS hostnames, including redirects, and verifies the certificate against the hostname. Keep the original hostname and private path in the link. The gateway needs access to the same VPN route.
+
+The original subscription host can also resolve to a LAN, carrier NAT or `198.18.0.0/15` address. Redirects to other hosts cannot use those private ranges. Loopback, link-local, multicast and limited broadcast addresses remain blocked.
 
 To browse a website through an existing location, configure the client with the SOCKS5 address and credentials from **Locations** and enable remote DNS. Websites use the selected proxy by default. Enter a destination hostname in **Routing** only to override a rule.
 

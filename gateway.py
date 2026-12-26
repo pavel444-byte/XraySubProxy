@@ -35,21 +35,39 @@ _PRIVATE_FEEDS = tuple(map(ipaddress.ip_network, (
     '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10',
     '198.18.0.0/15', 'fc00::/7',
 )))
+_SYNTHETIC_V4 = ipaddress.IPv4Network('240.0.0.0/4')
+
+
+def _synthetic_answer(hostname, ip):
+    # Some VPNs map DNS names into Class E and route those IPs inside the tunnel.
+    # Only accept mappings for names, never numeric URLs or limited broadcast.
+    if ip not in _SYNTHETIC_V4 or ip in (_SYNTHETIC_V4.network_address, _SYNTHETIC_V4.broadcast_address):
+        return False
+    try:
+        socket.inet_aton(hostname.rstrip('.'))  # Includes legacy numeric IPv4 forms.
+    except OSError:
+        return ':' not in hostname
+    return False
 
 
 def _subscription_addresses(hostname, port, allow_private):
-    public, private = set(), set()
+    public, synthetic, private = set(), set(), set()
     for info in socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM):
         ip = ipaddress.ip_address(info[4][0])
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
-        if ip.is_global and not ip.is_multicast:
+        if _synthetic_answer(hostname, ip):
+            synthetic.add(str(ip))
+        elif ip.is_global and not ip.is_multicast:
             public.add(str(ip))
         elif allow_private and any(ip in network for network in _PRIVATE_FEEDS):
             private.add(str(ip))
-    if not public and not private:
-        raise ImportErrorSafe('No usable subscription address. Check the gateway DNS and VPN settings.')
-    return sorted(public or private)[:8]
+    addresses = sorted(public) + sorted(synthetic) or sorted(private)
+    if not addresses:
+        if not allow_private:
+            raise ImportErrorSafe('Subscription redirect resolved only to blocked addresses. Check the provider link.')
+        raise ImportErrorSafe('DNS returned no permitted subscription address. Check for a DNS filter on the gateway.')
+    return addresses[:8]
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):

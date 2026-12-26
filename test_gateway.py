@@ -62,12 +62,45 @@ class ParserTests(unittest.TestCase):
                    for ip in ('127.0.0.1', '10.0.0.1', '8.8.8.8', '169.254.169.254')]
         with patch('gateway.socket.getaddrinfo', return_value=answers):
             self.assertEqual(gateway._subscription_addresses('provider.example', 443, True), ['8.8.8.8'])
+            answers.insert(0, (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('240.0.0.19', 443)))
+            self.assertEqual(gateway._subscription_addresses('provider.example', 443, True),
+                             ['8.8.8.8', '240.0.0.19'])
+
+    def test_synthetic_dns_keeps_hostname_and_private_path_on_redirect(self):
+        answers = [[(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('240.0.0.19', 443))],
+                   [(socket.AF_INET6, socket.SOCK_STREAM, 0, '', ('::ffff:240.0.0.20', 443, 0, 0))]]
+        with patch('gateway.socket.getaddrinfo', side_effect=answers), patch('gateway.PinnedHTTPS') as conn:
+            first, second = unittest.mock.MagicMock(), unittest.mock.MagicMock()
+            conn.return_value.getresponse.side_effect = [first, second]
+            first.status = 302
+            first.getheader.return_value = 'https://cdn.test/list/abc%2Fdef?key=123'
+            second.status, second.getheader.return_value = 200, '0'
+            second.read.return_value = base64.b64encode(VLESS.encode())
+            text = gateway.fetch_subscription('https://feed.test/sub/abc%2Fdef?token=x+y%3D')
+            self.assertEqual(gateway.parse_subscription(text)[0][0].label, 'France')
+            self.assertEqual([c.args[:2] for c in conn.call_args_list],
+                             [('feed.test', '240.0.0.19'), ('cdn.test', '240.0.0.20')])
+            self.assertEqual([c.args[1] for c in conn.return_value.request.call_args_list],
+                             ['/sub/abc%2Fdef?token=x+y%3D', '/list/abc%2Fdef?key=123'])
+
+    def test_synthetic_dns_rejects_numeric_urls_and_unusable_answers(self):
+        for host, ip in [('240.0.0.19', '240.0.0.19'), ('0xf0000013', '240.0.0.19'),
+                         ('feed.test', '255.255.255.255'), ('feed.test', '0.0.0.0'),
+                         ('feed.test', '127.0.0.1'), ('feed.test', '169.254.169.254'),
+                         ('feed.test', '224.0.0.1')]:
+            answer = (socket.AF_INET, socket.SOCK_STREAM, 0, '', (ip, 443))
+            with (self.subTest(host=host, ip=ip), patch('gateway.socket.getaddrinfo', return_value=[answer]),
+                  patch('gateway.PinnedHTTPS') as conn):
+                with self.assertRaises(gateway.ImportErrorSafe):
+                    gateway.fetch_subscription(f'https://{host}/sub')
+                conn.assert_not_called()
 
     def test_full_private_feed_and_refresh(self):
-        answer = (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('198.18.1.2', 8443))
+        answers = [[(socket.AF_INET, socket.SOCK_STREAM, 0, '', (ip, 8443))]
+                   for ip in ('198.18.1.2', '240.0.0.19')]
         url = 'https://feed.test:8443/sub/abc%2Fdef?token=a+b%3D&v=1#label'
         with tempfile.TemporaryDirectory() as directory, patch(
-                'gateway.socket.getaddrinfo', return_value=[answer]), patch('gateway.PinnedHTTPS') as conn:
+                'gateway.socket.getaddrinfo', side_effect=answers), patch('gateway.PinnedHTTPS') as conn:
             response = conn.return_value.getresponse.return_value
             response.status = 200
             response.getheader.return_value = '0'
@@ -83,8 +116,8 @@ class ParserTests(unittest.TestCase):
                 self.assertEqual(len(gateway.parse_subscription(instance.text)[0]), 2)
                 self.assertEqual(instance.url, url)
                 self.assertNotIn('abc%2Fdef', json.dumps(instance.status()))
-            self.assertEqual(conn.call_count, 2)
-            conn.assert_called_with('feed.test', '198.18.1.2', 8, 8443)
+            self.assertEqual([c.args for c in conn.call_args_list],
+                             [('feed.test', '198.18.1.2', 8, 8443), ('feed.test', '240.0.0.19', 8, 8443)])
             for call in conn.return_value.request.call_args_list:
                 self.assertEqual(call.args, ('GET', '/sub/abc%2Fdef?token=a+b%3D&v=1'))
 
