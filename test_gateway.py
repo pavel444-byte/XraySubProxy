@@ -245,7 +245,7 @@ class PersistenceTests(unittest.TestCase):
             with patch.object(stop, 'wait', side_effect=[False, False, True]), patch.object(
                     instance.gateway, 'replace'), patch('service.fetch_subscription', return_value=VLESS) as fetch:
                 instance.run_refresh_loop(stop)
-                fetch.assert_called_once_with(instance.url, happ=False)
+                fetch.assert_called_once_with(instance.url, happ=False, device_key=None)
                 self.assertEqual(instance.next_refresh, instance.updated_at + 1800)
 
     def test_bounded_activity(self):

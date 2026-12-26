@@ -41,7 +41,15 @@ Paste the full provider HTTPS URL in **Overview**. The importer recognizes both 
 - **Happ / Xray JSON** supports single profiles, arrays and consecutive JSON profiles. The gateway extracts VLESS endpoints from flat settings and older `settings.vnext[].users[]` entries. It preserves location names, TLS server names, WebSocket paths and hosts, and gRPC service names, authority and multi-mode settings. The gateway supplies its own listeners, routing and DNS. Provider routing rules, automatic server selection, scripts and local file references are never installed.
 - **Link lists** support `vless://`, `vmess://`, `trojan://` and `ss://`. VMess and Shadowsocks formats vary by provider. Clash YAML and advanced plugin transports are unsupported.
 
-If Happ shows many locations but the gateway receives only a placeholder or no supported locations, the gateway retries the same URL once with a Happ-compatible User-Agent. It remembers the working format for refreshes. Both requests use the same HTTPS and redirect checks. If both formats return a provider notice, check the subscription status and any device registration requirements with your provider. The gateway does not send a device ID.
+### When Happ shows locations but the gateway receives a placeholder
+
+Some providers return a notice disguised as a VLESS server when a device needs registration or a subscription is unavailable. Enabling unencrypted VLESS won't turn a notice into a working server. If the response has no usable locations, the gateway tries the same URL once with a Happ-compatible User-Agent and remembers the successful format for refreshes. An explicit device refusal stops the request and displays the reason.
+
+1. If your provider supports device registration and your plan has a free slot, open **Overview → Subscription URL**, paste the full link, select **Register this gateway** and import. This may use one device slot. Leave **Allow unencrypted VLESS** off for TLS and REALITY.
+2. If the provider reports a full device list, manage your registered devices in the provider account. If the notice continues, check whether the subscription is active and the provider supports your gateway.
+3. If your provider allows exports, **Overview → Paste or upload profiles** accepts VLESS links, Base64 lists or Xray JSON as text or a UTF-8 file up to 2 MiB. A successful manual import replaces the saved URL and stops automatic refreshes. Reimport to update those locations. Existing sharing stays enabled if you had it turned on. Failed imports keep the previous configuration.
+
+Registration is optional and follows the [HWID device header convention](https://github.com/remnawave/panel/blob/main/docs/features/hwid-device-limit.md). The gateway sends a stable identifier, OS name and the model name `XraySubProxy` only to the original HTTPS host and port, including on refresh. Each provider origin gets its own identifier. Keep `data/gateway-device-key` with your private state when moving or restoring the gateway. Losing it can cause the provider to count the gateway as a new device. Changing the import or removing local data does not free a device slot at the provider.
 
 ### VLESS connections to the provider
 

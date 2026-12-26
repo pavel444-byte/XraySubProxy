@@ -1,10 +1,12 @@
 """HTTPS subscription importer and shared, authenticated Xray SOCKS gateway."""
 import base64
 import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
 import os
+import platform
 import re
 import socket
 import ssl
@@ -23,6 +25,7 @@ MAX_BYTES = 2 * 1024 * 1024
 MAX_NODES = 48
 # Some providers select their subscription format by the client's product token.
 HAPP_AGENT = 'Happ/4.8.17 (compatible; XraySubProxy/1)'
+PLACEHOLDER = 'provider placeholder'
 
 
 class ImportErrorSafe(ValueError):
@@ -31,6 +34,10 @@ class ImportErrorSafe(ValueError):
 
 class NoLocations(ImportErrorSafe):
     """An HTTP 200 response without a usable subscription in the requested format."""
+
+
+class ProviderPlaceholder(NoLocations):
+    """A provider notice represented as a dummy server."""
 
 
 class UnsupportedProfile(ValueError):
@@ -95,15 +102,24 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raise
 
 
-def fetch_subscription(url, *, happ=False):
+def fetch_subscription(url, *, happ=False, device_key=None):
     try:
-        original = urllib.parse.urlsplit(url).hostname
+        original = urllib.parse.urlsplit(url)
+        origin = (original.hostname, original.port or 443)
         for _ in range(5):
             parsed = urllib.parse.urlsplit(url)
             if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
                     or parsed.port == 0 or len(url) > 4096):
                 raise ImportErrorSafe('Paste a full HTTPS subscription URL including its private path.')
-            body, redirect = _fetch_once(parsed, parsed.hostname == original, happ)
+            # A registration belongs to the original HTTPS host and port. A CDN
+            # redirect must never receive this identifier or a new device slot.
+            same_origin = (parsed.hostname, parsed.port or 443) == origin
+            device_id = None
+            if device_key and same_origin:
+                scope = f'{origin[0]}:{origin[1]}'.encode()
+                device_id = hmac.digest(device_key, scope, 'sha256').hex()[:32]
+            body, redirect = _fetch_once(parsed, parsed.hostname == original.hostname, happ, device_id,
+                                         redirected_device=bool(device_key and not same_origin))
             if redirect is None:
                 return body
             url = urllib.parse.urljoin(url, redirect)
@@ -116,25 +132,48 @@ def fetch_subscription(url, *, happ=False):
         raise ImportErrorSafe('Could not securely fetch the subscription.') from exc
 
 
-def _fetch_once(parsed, allow_private, happ=False):
+def _check_device_headers(response, device_id, redirected_device):
+    # Subscription panels can return a 200 with a dummy VLESS link on refusal.
+    def enabled(name):
+        return (response.getheader(name) or '').strip().lower() in ('true', '1')
+
+    missing = enabled('x-hwid-not-supported')
+    limited = enabled('x-hwid-limit')
+    if enabled('x-hwid-max-devices-reached') or (limited and not missing):
+        raise ImportErrorSafe('The provider device limit is full. Free a slot in your provider account and retry.')
+    if missing:
+        if redirected_device:
+            raise ImportErrorSafe('The provider redirected to a different host or port that requires a device ID. '
+                                  'Use the direct subscription URL for that server.')
+        if device_id:
+            raise ImportErrorSafe('The provider rejected the gateway device ID. Check the registered device '
+                                  'in your provider account.')
+        raise ImportErrorSafe('The provider requires a device ID. Select Register this gateway and import again. '
+                              'This may use one device slot.')
+
+
+def _fetch_once(parsed, allow_private, happ=False, device_id=None, *, redirected_device=False):
     port = parsed.port or 443
     target = parsed.path or '/'
     if parsed.query:
         target += '?' + parsed.query
     target = urllib.parse.quote(target, safe="/?:@!$&'()*+,;=-._~%[]")
+    headers = {'Accept': 'application/json, text/plain, */*', 'Accept-Encoding': 'identity',
+               'User-Agent': HAPP_AGENT if happ else 'XraySubProxy/1'}
+    if device_id:
+        headers.update({'X-HWID': device_id, 'X-Device-OS': platform.system(), 'X-Device-Model': 'XraySubProxy'})
     error = 'Cannot connect to the subscription server. Check the gateway network or VPN.'
     for address in _subscription_addresses(parsed.hostname, port, allow_private):
         conn = PinnedHTTPS(parsed.hostname, address, 8, port)
         try:
-            conn.request('GET', target, headers={'Accept': 'application/json, text/plain, */*',
-                                                 'Accept-Encoding': 'identity',
-                                                 'User-Agent': HAPP_AGENT if happ else 'XraySubProxy/1'})
+            conn.request('GET', target, headers=headers)
             response = conn.getresponse()
             if response.status in (301, 302, 303, 307, 308):
                 location = response.getheader('Location')
                 if not location:
                     raise ImportErrorSafe('Subscription redirect has no destination.')
                 return None, location
+            _check_device_headers(response, device_id, redirected_device)
             if response.status != 200:
                 raise ImportErrorSafe(f'Subscription returned HTTP {response.status}. Check the full link and token.')
             if int(response.getheader('Content-Length', '0')) > MAX_BYTES:
@@ -245,7 +284,7 @@ def _vless_node(profile, original=None, *, allow_plain=False):
     local = host in ('localhost', '127.0.0.1', '::1')
     dummy = user.replace('-', '') == '0' * 32 or (port == 1 and options.get('security') == 'none')
     if host in ('0.0.0.0', '::') or (local and dummy):
-        raise UnsupportedProfile('provider placeholder. Check subscription status and device requirements')
+        raise UnsupportedProfile(PLACEHOLDER)
     if not host or len(host) > 253 or not port or not 1 <= port <= 65535 or not user:
         raise UnsupportedProfile('invalid VLESS endpoint')
     # Xray accepts UUIDs and short custom IDs. One invalid ID can break the whole config.
@@ -378,6 +417,8 @@ def parse_subscription(text, *, allow_plain=False):
             if len(nodes) > MAX_NODES:
                 raise ImportErrorSafe(f'Subscription has more than {MAX_NODES} supported servers.')
     if not nodes:
+        if reasons[PLACEHOLDER]:
+            raise ProviderPlaceholder('The provider returned a placeholder instead of server addresses.')
         detail = ', '.join(f'{total} × {reason}' for reason, total in reasons.most_common(3))
         raise NoLocations('No supported locations found. ' + (detail or 'The subscription has no entries.'))
     return nodes, count - len(nodes)

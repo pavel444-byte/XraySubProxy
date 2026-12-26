@@ -28,6 +28,10 @@
             <p id="intro">
               Paste the full HTTPS subscription link from your Xray client, including the private path and token. All supported locations will appear in Locations.
             </p>
+            <div class="sources" role="group" aria-label="Import source">
+              <button type="button" id="from-url" aria-pressed="true">Subscription URL</button>
+              <button type="button" id="from-profiles" aria-pressed="false">Paste or upload profiles</button>
+            </div>
             <form id="import">
               <input
                 id="url"
@@ -36,8 +40,20 @@
                 autocomplete="off"
                 required
                 placeholder="https://provider.example/sub/your-token"
-              /><button class="primary" id="submit">Import locations ↗</button>
+              />
+              <div id="profile-source" hidden>
+                <label for="profiles">VLESS links, Xray JSON or Base64</label>
+                <textarea id="profiles" rows="3" autocomplete="off" spellcheck="false" autocapitalize="off"
+                  placeholder="Paste exported profiles here"></textarea>
+                <label for="profile-file">Or choose a file up to 2 MiB</label>
+                <input type="file" id="profile-file" accept=".txt,.json,.conf,text/plain,application/json" />
+              </div>
+              <button class="primary" id="submit">Import locations ↗</button>
             </form>
+            <div id="device-option">
+              <label><input type="checkbox" id="register-device" autocomplete="off" /> Register this gateway</label>
+              <p>Send this provider a stable device ID. This may use one device slot on your plan.</p>
+            </div>
             <details id="import-options">
               <summary>VLESS import options</summary>
               <label><input type="checkbox" id="allow-plain" autocomplete="off" /> Allow unencrypted VLESS</label>
@@ -225,12 +241,8 @@
             <h3 id="frequency"></h3>
           </article>
         </div>
-        <p>
-          Refresh the saved subscription without changing the shared password.
-          Changed lists restart connections and may reassign ports. Failed
-          fetches keep the last working list.
-        </p>
-        <label for="minutes">Interval in minutes · 5–1440</label>
+        <p id="schedule-help"></p>
+        <label id="minutes-label" for="minutes">Interval in minutes · 5–1440</label>
         <form id="schedule">
           <input
             id="minutes"
@@ -302,6 +314,27 @@
         $("password").textContent = "";
         $("reveal").textContent = "Show password";
       }
+      function setSource(profiles) {
+        $("from-profiles").setAttribute("aria-pressed", String(profiles));
+        $("from-url").setAttribute("aria-pressed", String(!profiles));
+        $("profile-source").hidden = !profiles;
+        $("device-option").hidden = $("url").hidden = profiles;
+        $("url").required = !profiles;
+        renderSource();
+      }
+      function renderSource() {
+        const profiles = !$("profile-source").hidden;
+        $("submit").textContent = !state?.subscription_saved ? "Import locations"
+          : profiles ? "Replace with profiles" : state.manual ? "Use subscription" : "Replace link";
+        $("intro").textContent = profiles
+          ? "Import an export from your VPN app or provider. Profiles stay on the gateway and update only when you import them again."
+          : state?.manual
+            ? "You’re using imported profiles. Add a full HTTPS subscription URL to enable automatic refreshes."
+            : state?.subscription_saved
+              ? "Your subscription is saved" + (state.register_device ? " with a gateway device ID." : ".") +
+                " Replace it below or manage automatic updates in Updates."
+              : "Paste the full HTTPS subscription link from your Xray client, including the private path and token.";
+      }
       let linkTimer;
       function hideLink() {
         clearTimeout(linkTimer);
@@ -363,14 +396,14 @@
         $("skipped").textContent = `${s.skipped} skipped on import`;
         $("last").textContent = stamp(s.updated_at);
         $("due").textContent = stamp(s.next_refresh);
-        $("frequency").textContent = s.minutes + " min";
-        $("refresh").disabled = !s.subscription_saved;
+        $("frequency").textContent = s.manual ? "Manual" : s.minutes + " min";
+        $("refresh").disabled = !s.subscription_saved || s.manual;
+        $("schedule").hidden = $("minutes-label").hidden = s.manual;
+        $("schedule-help").textContent = s.manual
+          ? "Profiles were imported directly. Import a new export in Overview to update locations."
+          : "Refresh the saved subscription without changing the shared password. Changed lists restart connections and may reassign ports. Failed fetches keep the last working list.";
         $("reveal").disabled = !s.running;
-        if (s.subscription_saved) {
-          $("intro").textContent =
-            "Your subscription is saved. Replace it below or manage automatic updates in Updates.";
-          $("submit").textContent = "Replace link ↗";
-        }
+        renderSource();
         if (prev?.minutes !== s.minutes) $("minutes").value = s.minutes;
         if (!dirty && JSON.stringify(prev?.routes) !== JSON.stringify(s.routes))
           resetRules();
@@ -534,6 +567,7 @@
         busy = true;
         ++revision;
         notify("Applying…");
+        const importing = path === "import" || path === "profiles";
         try {
           const s = await api(path, body);
           if (path === "activity") {
@@ -542,13 +576,16 @@
           } else {
             render(s);
             if (path === "settings" && body.routes === draft) resetRules();
-            if (path === "import") {
+            if (importing) {
               $("url").value = "";
+              $("profiles").value = "";
+              $("profile-file").value = "";
+              $("register-device").checked = false;
               $("allow-plain").checked = false;
               $("import-options").open = false;
             }
           }
-          if (path === "import") {
+          if (importing) {
             location.hash = "locations";
             notify(`Imported ${s.nodes.length} locations. Skipped ${s.skipped} entries.`, true);
           } else notify("Updated", true);
@@ -558,16 +595,32 @@
           busy = false;
         }
       }
-      $("import").onsubmit = (e) => {
+      $("from-url").onclick = () => setSource(false);
+      $("from-profiles").onclick = () => setSource(true);
+      $("profiles").oninput = () => { $("profile-file").value = ""; };
+      $("profile-file").onchange = () => { if ($("profile-file").files.length) $("profiles").value = ""; };
+      $("import").onsubmit = async (e) => {
         e.preventDefault();
-        if (
-          state &&
-          (!state.subscription_saved ||
-            confirm(
-              "Replace the saved subscription? Location ports may change.",
-            ))
-        )
-          change("import", { url: $("url").value.trim(), allow_plain: $("allow-plain").checked });
+        if (!state || busy) return;
+        const allow_plain = $("allow-plain").checked;
+        const manual = !$("profile-source").hidden;
+        const file = $("profile-file").files[0];
+        if (manual && file && file.size > 2 * 1024 * 1024) return notify("Choose a file up to 2 MiB.");
+        if (manual && !file && !$("profiles").value.trim()) return notify("Paste profiles or choose a file.");
+        let prompt = "Replace the saved locations? Location ports may change.";
+        if (manual && !state.manual) prompt += " This removes the saved URL and stops automatic refreshes.";
+        if (state.sharing) prompt += " Anyone with your shared subscription will have access to the new locations.";
+        if (state.subscription_saved && !confirm(prompt)) return;
+        if (manual) {
+          try {
+            const profiles = file ? await file.text() : $("profiles").value;
+            change("profiles", { profiles, allow_plain });
+          } catch {
+            notify("Could not read that file. Choose a UTF-8 text or JSON export.");
+          }
+        } else {
+          change("import", { url: $("url").value.trim(), allow_plain, register_device: $("register-device").checked });
+        }
       };
       $("schedule").onsubmit = (e) => {
         e.preventDefault();

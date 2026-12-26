@@ -9,7 +9,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from gateway import ImportErrorSafe
+from gateway import MAX_BYTES, ImportErrorSafe
 from service import Service
 from sharing import Feed, FEED_PORT, WS_PORT
 from ipaddress import IPv4Address
@@ -104,11 +104,13 @@ class Panel(BaseHTTPRequestHandler):
                 return self.respond(200, self.server.gateway.refresh())
             except ImportErrorSafe as exc:
                 return self.respond(400, {'error': str(exc)})
-        if self.path not in ('/api/import', '/api/settings', '/api/activity', '/api/share'):
+        if self.path not in ('/api/import', '/api/profiles', '/api/settings', '/api/activity', '/api/share'):
             return self.respond(404, {'error': 'Not found'})
         try:
             size = int(self.headers.get('Content-Length', '0'))
             limit = 32768 if self.path in ('/api/settings', '/api/import') else 4096
+            if self.path == '/api/profiles':
+                limit = 2 * MAX_BYTES + 4096  # Account for JSON escaping. Check decoded bytes in Service.
             if not 0 < size <= limit or self.headers.get('Content-Type') != 'application/json':
                 return self.respond(400, {'error': 'Invalid request'})
             data = json.loads(self.rfile.read(size))
@@ -122,11 +124,15 @@ class Panel(BaseHTTPRequestHandler):
                 activity = self.server.gateway.gateway.activity
                 activity.manage(data['command'])
                 return self.respond(200, activity.snapshot())
+            if self.path == '/api/profiles':
+                result = self.server.gateway.import_profiles(data['profiles'], allow_plain=data.get('allow_plain', False))
+                return self.respond(200, result)
             url = data['url']
             if not isinstance(url, str):
                 raise ValueError('invalid URL')
-            result = self.server.gateway.import_url(url.strip(), allow_plain=data.get('allow_plain', False))
-        except (ValueError, KeyError, ImportErrorSafe) as exc:
+            result = self.server.gateway.import_url(url.strip(), allow_plain=data.get('allow_plain', False),
+                                                    register_device=data.get('register_device', False))
+        except (ValueError, KeyError, RecursionError) as exc:
             return self.respond(400, {'error': str(exc) if isinstance(exc, ImportErrorSafe) else 'Invalid request'})
         return self.respond(200, result)
 

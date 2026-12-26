@@ -2,6 +2,7 @@
 import json
 import os
 import secrets
+import stat
 import tempfile
 import threading
 import time
@@ -9,13 +10,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from sharing import check_routes, feed_path, links
-from gateway import Gateway, ImportErrorSafe, NoLocations, fetch_subscription, validate_routes
+from gateway import (MAX_BYTES, Gateway, ImportErrorSafe, NoLocations, ProviderPlaceholder,
+                     fetch_subscription, validate_routes)
 
 
 @dataclass(frozen=True)
 class ImportOptions:
     allow_plain: bool = False
     happ: bool = False
+    register_device: bool = False
 
 
 class StateStore:
@@ -34,6 +37,31 @@ class StateStore:
         if self.path.stat().st_mode & 0o077:
             raise ValueError('State file must be private (chmod 600).')
         return json.loads(self.path.read_text())
+
+    def device_key(self):
+        # Persist before contacting the provider. A failed import can still
+        # have registered a device, so retries must use the same identifier.
+        path = self.directory / 'gateway-device-key'
+        try:
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            except FileExistsError:
+                pass
+            else:
+                with os.fdopen(fd, 'wb') as output:
+                    output.write(secrets.token_bytes(32))
+                    output.flush()
+                    os.fsync(output.fileno())
+            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
+                info = os.fstat(source.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+                    raise ImportErrorSafe('The gateway device key must be private and owned by the service user.')
+                key = source.read(33)
+            if len(key) != 32:
+                raise ImportErrorSafe('Invalid gateway device key. Restore it from your data backup.')
+            return key
+        except OSError as exc:
+            raise ImportErrorSafe('Cannot access the gateway device key. Check state directory permissions.') from exc
 
     def write(self, value):
         fd, name = tempfile.mkstemp(prefix='.state-', dir=self.directory)
@@ -56,7 +84,8 @@ class Service:
         self.gateway.password = saved.get('password') or secrets.token_hex(24)
         self.url = saved.get('url')
         self.text = saved.get('text')
-        self.options = ImportOptions(saved.get('allow_plain') is True, saved.get('happ') is True)
+        self.options = ImportOptions(saved.get('allow_plain') is True, saved.get('happ') is True,
+                                     saved.get('register_device') is True)
         self.updated_at = saved.get('updated_at')
         self.lock = threading.RLock()
         self.update_lock = threading.Lock()
@@ -72,8 +101,7 @@ class Service:
 
     def schedule(self):
         minutes = self.interval or self.default_minutes
-        if self.url:
-            self.next_refresh = int(time.time()) + minutes * 60
+        self.next_refresh = int(time.time()) + minutes * 60 if self.url else None
 
     def restore(self):
         if self.text:
@@ -83,7 +111,8 @@ class Service:
         with self.lock:
             result = self.gateway.status()
             result.update(domain=self.domain, sharing=bool(self.share_key),
-                          subscription_saved=bool(self.url), updated_at=self.updated_at,
+                          subscription_saved=bool(self.text), manual=bool(self.text and not self.url),
+                          register_device=self.options.register_device, updated_at=self.updated_at,
                           refresh_error=self.last_error, routes=self.routes,
                           minutes=self.interval or self.default_minutes, next_refresh=self.next_refresh)
             return result
@@ -100,6 +129,7 @@ class Service:
                 self.store.write(dict(url=url, text=text, updated_at=updated_at, routes=routes,
                                       interval=interval, domain=self.domain, share_key=key,
                                       allow_plain=options.allow_plain, happ=options.happ,
+                                      register_device=options.register_device,
                                       password=self.gateway.password))
             except OSError as exc:
                 if changed:
@@ -152,25 +182,43 @@ class Service:
                 self.schedule()
             return self.status()
 
-    def import_url(self, url, *, allow_plain=False):
-        if type(allow_plain) is not bool:
-            raise ImportErrorSafe('Invalid unencrypted VLESS option.')
+    def import_url(self, url, *, allow_plain=False, register_device=False):
+        if type(allow_plain) is not bool or type(register_device) is not bool:
+            raise ImportErrorSafe('Invalid subscription options.')
         with self.update_lock:
-            return self._import(url, ImportOptions(allow_plain=allow_plain))
+            return self._import(url, ImportOptions(allow_plain=allow_plain, register_device=register_device))
+
+    def import_profiles(self, text, *, allow_plain=False):
+        if not isinstance(text, str) or type(allow_plain) is not bool or not text.strip():
+            raise ImportErrorSafe('Paste VLESS links or an exported Xray JSON profile.')
+        if len(text.encode('utf-8')) > MAX_BYTES:
+            raise ImportErrorSafe('Profiles exceed 2 MiB.')
+        with self.update_lock, self.lock:
+            self.apply(None, text, int(time.time()), self.routes, self.interval, self.share_key,
+                       ImportOptions(allow_plain=allow_plain))
+            self.last_error = None
+            self.schedule()
+            return self.status()
 
     def _import(self, url, options):
         # Only negotiate a different format after a successful HTTP response with
         # no usable locations. Do not retry authentication, network or Xray errors.
+        device_key = self.store.device_key() if options.register_device else None
         for happ in (options.happ, not options.happ):
-            text = fetch_subscription(url, happ=happ)
+            text = fetch_subscription(url, happ=happ, device_key=device_key)
             with self.lock:
                 try:
                     self.apply(url, text, int(time.time()), self.routes, self.interval, self.share_key,
-                               ImportOptions(options.allow_plain, happ))
-                except NoLocations:
-                    if happ != options.happ:
-                        raise
-                    continue
+                               ImportOptions(options.allow_plain, happ, options.register_device))
+                except NoLocations as exc:
+                    if happ == options.happ:
+                        continue
+                    if isinstance(exc, ProviderPlaceholder):
+                        action = ('Check the subscription and available devices in your provider account.'
+                                  if options.register_device else
+                                  'If your plan allows another device, select Register this gateway and retry.')
+                        raise ProviderPlaceholder(f'{exc} {action} You can also import exported profiles.') from exc
+                    raise
                 self.last_error = None
                 self.schedule()
                 return self.status()

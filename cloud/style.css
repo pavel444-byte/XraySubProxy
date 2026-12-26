@@ -230,26 +230,71 @@ form {
 form input[type="password"] {
   max-width: 435px;
 }
+.sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 0 0 16px;
+}
+.sources button {
+  color: var(--ink);
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  border-radius: 0;
+  padding: 4px 0;
+}
+.sources button:hover,
+.sources button[aria-pressed="true"] {
+  color: var(--blue);
+  border-color: var(--blue);
+}
+#profile-source {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+#profiles,
+#profile-file {
+  width: 100%;
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: white;
+  margin: 5px 0 10px;
+  display: block;
+}
+#profiles {
+  resize: vertical;
+}
+#profiles:not(:placeholder-shown) {
+  -webkit-text-security: disc;
+}
+#device-option,
 #import-options {
   margin-top: 14px;
   font-size: 14px;
 }
 #import-options summary,
+#device-option label,
 #import-options label {
   width: fit-content;
   cursor: pointer;
 }
+#device-option label,
 #import-options label {
   display: flex;
   align-items: center;
   gap: 8px;
   margin-top: 12px;
 }
+#register-device,
 #allow-plain {
+  flex: none;
   min-width: 0;
   margin: 0;
   accent-color: var(--blue);
 }
+#device-option p,
 #import-options p {
   margin: 8px 0;
 }

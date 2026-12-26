@@ -31,7 +31,7 @@ class FakeGateway:
 
 def load_panel():
     modules = {
-      'gateway':types.SimpleNamespace(ImportErrorSafe=type('ImportErrorSafe',(ValueError,),{})),
+      'gateway':types.SimpleNamespace(MAX_BYTES=2 * 1024 * 1024,ImportErrorSafe=type('ImportErrorSafe',(ValueError,),{})),
       'service':types.SimpleNamespace(Service=lambda *_: (_ for _ in ()).throw(AssertionError('Service must not start'))),
       'sharing':types.SimpleNamespace(Feed=object,FEED_PORT=50871,WS_PORT=50872),
       'lan_preview':types.SimpleNamespace(validate_bind=lambda *_: None),
@@ -127,6 +127,7 @@ class PanelTests(unittest.TestCase):
         for endpoint in ('/api/status','/api/credentials','/api/activity'):
             self.assertEqual(self.request(endpoint)[0],401)
         self.assertEqual(self.post('/api/refresh',{})[0],401)
+        self.assertEqual(self.post('/api/profiles',{'profiles':'private'})[0],401)
         self.assertEqual(self.server.gateway.calls,0)
         self.assertEqual(self.request('/api/credentials',headers={'Host':'evil.example'})[0],403)
         self.assertEqual(self.post('/api/login',{'password':'wrong'},origin='https://evil.example')[0],403)
