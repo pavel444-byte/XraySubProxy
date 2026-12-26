@@ -53,13 +53,44 @@ Run tests: `python3 -m unittest discover -p 'test*.py'` and `python3 tests.py`. 
 - **Requests:** Start capture to see the last 200 Xray connection decisions (not HTTP requests or delivery results). Filter by destination, port or action. Create a rule from a row, add it and apply. Capture is shared by local operators; obtain client consent. Xray stdout is drained privately, not saved. Stop erases the buffer; restarting the service also disables capture. Saved rules, unlike captured events, go to disk.
 - **Updates:** The console polls every three seconds. Saving a subscription refresh interval overrides the startup default across restarts. Each startup, completed refresh or interval change schedules the next attempt. This updates the subscription, not the software or container.
 
-## Share one HTTPS subscription with VPN clients
+## Share VLESS locations with VPN clients
 
-1. Point a dedicated DNS name (for example `vpn.example.org`) at the Caddy server. Allow inbound TCP 443 and, for certificate issuance, TCP 80. Keep the dashboard, feed and WebSocket ports off the public Internet. The included Caddy config issues a certificate automatically; do not use it if another service owns those ports.
-2. Set `SHARE_DOMAIN=vpn.example.org` in `.env` and run `docker compose -f compose.yaml -f compose.https.yaml up -d --build`. Without Docker, run the gateway with `--share-domain vpn.example.org` and run Caddy with the same `SHARE_DOMAIN` and supplied configuration. Use the HTTPS link directly; HTTP redirects are disabled to avoid forwarding tokens sent over plaintext.
-3. Import the upstream subscription in the local dashboard. In **Locations**, enable sharing, then **Copy HTTPS subscription**. In a client that supports base64 VLESS URI subscriptions (for example, a compatible v2rayN or Happ version), add the link as a subscription and refresh it to see all locations. For changes to the location list, refresh the feed in the client again.
+Set `SHARE_DOMAIN` to a dedicated DNS hostname such as `vpn.example.org`. Point that hostname to the reverse proxy. Use either Nginx Proxy Manager or Caddy for this host. Both public endpoints use HTTPS on port 443. The proxy forwards HTTP over a trusted network or encrypted tunnel to the gateway.
 
-The private link returns one TLS WebSocket profile per location. Each profile authenticates to **your gateway**, not the upstream provider, and uses the same routing policy as the SOCKS listener. Share only with trusted users; the link and downloaded profiles are credentials. Keep the feed path out of proxy/access logs. **Rotate link** replaces the link and credentials for every member; **Revoke access** disables them. A client with already-downloaded profiles must reimport after rotation. This is one shared feed, not a storefront or per-customer billing system.
+### Nginx Proxy Manager
+
+Run `docker compose up -d --build` with your usual Compose files. If Nginx Proxy Manager runs on another machine or in a separate container, set `SHARE_BIND` to the gateway’s reachable LAN or VPN IP. Restrict access to ports 50871 and 50872 to the reverse proxy. Keep the dashboard private.
+
+Edit the Proxy Host for `SHARE_DOMAIN`. Use the IP of the machine running XraySubProxy for both **Forward Hostname / IP** fields. Enter only the address, without a scheme or path.
+
+| Where in Nginx Proxy Manager | Scheme | Forward port | Purpose |
+| --- | --- | --- | --- |
+| **Details** (default route, including `/sub/`) | `http` | `50871` | Download the list of locations |
+| **Custom Locations → Add Location** with Location `/connect` | `http` | `50872` | Carry VLESS traffic over WebSocket |
+
+Turn on **Websockets Support** and configure a valid certificate in **SSL**. Keep both paths intact. Remove any conflicting custom location and leave caching off. Keep subscription URLs out of logs. For example, add an explicit `/sub/` custom location pointing to the same HTTP backend on 50871 and put `access_log off;` in that location's advanced configuration. Protect error logs as well.
+
+- **HTTP 407 during import** usually means a forward proxy received the request. Check that the proxy host does not point to a SOCKS location port such as 11080.
+- **Import succeeds but browsing fails** when `/connect` goes to the feed server. Check the separate 50872 location and WebSocket upgrade setting, save and reconnect the client.
+- **Locations → Check HTTPS routes** checks the public hostname from the gateway. It expects HTTP 204 for a separate, non-downloadable feed probe and HTTP 101 for the WebSocket handshake. It sends neither the subscription link nor VLESS credentials. Split DNS, access lists and router loopback support can cause different results from a client device. The check does not test the upstream VPN.
+
+### Bundled Caddy on native Linux
+
+Allow inbound TCP 443 and, for certificate issuance, TCP 80 on the Caddy host. Run `docker compose -f compose.yaml -f compose.https.yaml up -d --build`. Without Docker, run the gateway with `--share-domain vpn.example.org` and run Caddy with the same `SHARE_DOMAIN` and supplied configuration. Use HTTPS directly. HTTP redirects are disabled to avoid forwarding tokens sent over plaintext.
+
+### Import in a client
+
+Import the provider link in **Overview**, then choose **Locations → Enable sharing**. Choose the format your app supports, click **Copy HTTPS subscription**, add it to the app as a remote subscription and refresh it. Existing URLs keep the default Base64 format. Each location uses VLESS over WebSocket with TLS on port 443 and the gateway’s routing rules.
+
+| Format | When to use it |
+| --- | --- |
+| Happ / Base64 VLESS | Default for Happ and clients that accept a Base64 list of VLESS URIs |
+| Plain VLESS links | One URI per line for list importers |
+| sing-box JSON | Standalone config with an outbound selector and a local mixed listener at `127.0.0.1:2080` |
+| Mihomo / Clash Meta | JSON config with a selection group and local mixed port 7890 |
+| **Copy VLESS** on a location | Import a single `vless://` URI from the clipboard without automatic updates |
+
+The standalone configs provide local proxy listeners. System-wide routing depends on the client and OS. Support varies by app and version. Keep links and exported profiles private. **Rotate link** replaces the shared link and credentials for everyone. **Revoke access** disables them. Reimport after rotation.
 
 ### Caddy on another machine
 

@@ -115,7 +115,7 @@ class Panel(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise ValueError
             if self.path == '/api/share':
-                return self.respond(200, self.server.gateway.share(data['command']))
+                return self.respond(200, self.server.gateway.share(data['command'], data.get('node')))
             if self.path == '/api/settings':
                 return self.respond(200, self.server.gateway.configure(data))
             if self.path == '/api/activity':

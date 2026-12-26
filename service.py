@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 
-from sharing import feed_path
+from sharing import check_routes, feed_path, links
 from gateway import Gateway, ImportErrorSafe, fetch_subscription, validate_routes
 
 
@@ -102,10 +102,22 @@ class Service:
             self.url, self.text, self.updated_at = url, text, updated_at
             self.routes, self.interval, self.share_key = routes, interval, key
 
-    def share(self, command):
+    def share(self, command, node_id=None):
+        if command == 'check':
+            # The HTTPS proxy calls back into Feed, which acquires this lock.
+            with self.lock:
+                if not self.domain or not self.share_key:
+                    raise ImportErrorSafe('Enable sharing before checking routes.')
+                domain, key = self.domain, self.share_key
+            return check_routes(domain, key)
         with self.update_lock, self.lock:
             if not self.domain or not self.text:
                 raise ImportErrorSafe('Configure a sharing domain and import a subscription first.')
+            if command == 'profile' and self.share_key and isinstance(node_id, str):
+                uri = links(self.gateway.nodes, self.share_key, self.domain).get(node_id)
+                if not uri:
+                    raise ImportErrorSafe('This location has changed. Refresh the dashboard.')
+                return {'url': uri}
             if command == 'copy' and self.share_key:
                 return {'url': 'https://' + self.domain + feed_path(self.share_key)}
             if command not in ('enable', 'rotate', 'revoke') or (command == 'enable') == bool(self.share_key):

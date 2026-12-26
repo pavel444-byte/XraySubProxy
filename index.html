@@ -84,16 +84,23 @@
         </section>
       </div>
       <section id="locations" hidden>
-        <small>02 / Shared SOCKS5</small>
+        <small>02 / VLESS and SOCKS5</small>
         <h2>Client <em>access.</em></h2>
         <article>
           <small>VPN app / All locations</small>
-          <h3>One HTTPS subscription.</h3>
+          <h3>VLESS subscription</h3>
           <p id="share-status"></p>
           <div class="actions" id="share-controls" hidden>
+            <select id="share-format" aria-label="Subscription format">
+              <option value="base64">Happ / Base64 VLESS</option>
+              <option value="plain">Plain VLESS links</option>
+              <option value="sing-box">sing-box JSON</option>
+              <option value="mihomo">Mihomo / Clash Meta</option>
+            </select>
             <button class="primary" id="share-copy">
               Copy HTTPS subscription
             </button>
+            <button class="secondary" id="share-check">Check HTTPS routes</button>
             <button id="share-enable">Enable sharing</button>
             <button class="secondary" id="share-rotate">Rotate link</button>
             <button class="secondary" id="share-revoke">Revoke access</button>
@@ -102,8 +109,14 @@
             id="share-url"
             hidden
             readonly
-            aria-label="Private HTTPS subscription link"
+            aria-label="Private subscription or VLESS link"
           />
+          <div id="share-routes" hidden>
+            <p>In Nginx Proxy Manager, forward the HTTPS host to the gateway over HTTP on port 50871.
+              Add a custom location for /connect on HTTP port 50872. Enable Websockets Support.
+              Keep both paths unchanged. Location ports such as 11080 require proxy authentication.</p>
+            <div id="route-result" role="status"></div>
+          </div>
         </article>
         <div class="dark">
           <div class="row">
@@ -283,22 +296,27 @@
         $("password").textContent = "";
         $("reveal").textContent = "Show password";
       }
+      let linkTimer;
       function hideLink() {
+        clearTimeout(linkTimer);
         $("share-url").value = "";
         $("share-url").hidden = true;
       }
       function renderSharing(s) {
         $("share-controls").hidden = !s.domain || !s.subscription_saved;
         $("share-enable").hidden = s.sharing;
-        for (const id of ["share-copy", "share-rotate", "share-revoke"])
+        for (const id of ["share-format", "share-copy", "share-check", "share-routes", "share-rotate", "share-revoke"])
           $(id).hidden = !s.sharing;
-        if (!s.sharing) hideLink();
+        if (!s.sharing) {
+          hideLink();
+          $("route-result").replaceChildren();
+        }
         $("share-status").textContent = !s.domain
           ? "Set SHARE_DOMAIN and enable HTTPS on your server to share a subscription."
           : !s.subscription_saved
             ? "Import a provider subscription first."
             : s.sharing
-              ? "Paste the private link into a client that supports VLESS subscriptions. Anyone with the link can connect. Rotate or revoke to invalidate downloaded profiles."
+              ? "Choose a format and paste the HTTPS link into your VPN app. For one location, use Copy VLESS below. Keep these links private."
               : "Turn on sharing to issue one link for all current locations. Enabling it restarts active connections.";
       }
       function navigate() {
@@ -346,7 +364,7 @@
         if (prev?.minutes !== s.minutes) $("minutes").value = s.minutes;
         if (!dirty && JSON.stringify(prev?.routes) !== JSON.stringify(s.routes))
           resetRules();
-        if (JSON.stringify(prev?.nodes) !== JSON.stringify(s.nodes))
+        if (prev?.sharing !== s.sharing || JSON.stringify(prev?.nodes) !== JSON.stringify(s.nodes))
           locationsList();
         $("clock").textContent = "Checked " + new Date().toLocaleTimeString();
       }
@@ -377,6 +395,8 @@
               }
             }),
           );
+          if (state.sharing)
+            card.append(button("Copy VLESS", () => copyLink(n.id)));
           box.append(card);
         }
         if (!box.children.length)
@@ -585,10 +605,33 @@
             change("share", { command });
           }
         };
-      $("share-copy").onclick = async () => {
-        if (busy) return;
+      $("share-check").onclick = async () => {
+        const output = $("route-result");
+        $("share-check").disabled = true;
+        output.textContent = "Checking both routes from the gateway…";
         try {
-          const { url } = await api("share", { command: "copy" });
+          const result = await api("share", { command: "check" });
+          output.replaceChildren(
+            element("p", "/sub/ → 50871 · " + result.feed),
+            element("p", "/connect → 50872 · " + result.websocket),
+            element("small", "Checks forwarding from the gateway only. This does not test the upstream VPN connection."),
+          );
+        } catch (e) {
+          output.textContent = e.message;
+        } finally {
+          $("share-check").disabled = false;
+        }
+      };
+      $("share-format").onchange = hideLink;
+      $("share-copy").onclick = () => copyLink();
+      async function copyLink(node) {
+        if (busy) return;
+        hideLink();
+        const format = $("share-format").value;
+        try {
+          const request = node ? { command: "profile", node } : { command: "copy" };
+          const result = await api("share", request);
+          const url = result.url + (node || format === "base64" ? "" : "?format=" + format);
           if ($("locations").hidden) return;
           try {
             await navigator.clipboard.writeText(url);
@@ -596,13 +639,15 @@
           } catch {
             $("share-url").hidden = false;
             $("share-url").value = url;
+            $("share-url").focus();
             $("share-url").select();
-            notify("Copy the selected private link.");
+            linkTimer = setTimeout(hideLink, 60000);
+            notify("Copy the selected private link within one minute.");
           }
         } catch (e) {
           notify(e.message);
         }
-      };
+      }
       $('logout').onclick = async () => {
         try { await api('logout', {}); location.replace('/'); }
         catch (e) { notify(e.message); }
