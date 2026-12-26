@@ -230,6 +230,29 @@ form {
 form input[type="password"] {
   max-width: 435px;
 }
+#import-options {
+  margin-top: 14px;
+  font-size: 14px;
+}
+#import-options summary,
+#import-options label {
+  width: fit-content;
+  cursor: pointer;
+}
+#import-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+#allow-plain {
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--blue);
+}
+#import-options p {
+  margin: 8px 0;
+}
 section:not(.hero) {
   padding: 50px 0 18px;
 }

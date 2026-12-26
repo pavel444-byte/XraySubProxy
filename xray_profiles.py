@@ -21,11 +21,48 @@ def _text(obj, key, default=''):
     return value
 
 
+def uri_options(query):
+    """Normalize VLESS link dialects without guessing security from the port."""
+    opts = query.copy()
+    for key, aliases in {
+        'type': ('network',), 'sni': ('servername', 'server_name'), 'fp': ('fingerprint',),
+        'pbk': ('publickey', 'public_key'), 'sid': ('shortid', 'short_id'),
+        'spx': ('spiderx', 'spider_x'), 'pqv': ('mldsa65verify',),
+        'servicename': ('service_name',),
+    }.items():
+        if not opts.get(key):
+            for alias in aliases:
+                if opts.get(alias):
+                    opts[key] = opts[alias]
+                    break
+    security = (opts.get('security') or opts.get('tls') or '').strip().lower()
+    if security in ('1', 'true', 'on'):
+        security = 'tls'
+    elif security in ('0', 'false', 'off'):
+        security = 'none'
+    elif not security:
+        if opts.get('pbk') or opts.get('reality', '').lower() in ('true', '1'):
+            security = 'reality'
+        elif opts.get('sni') or opts.get('alpn'):
+            security = 'tls'
+    if security == 'reality' and not opts.get('pbk'):
+        opts['pbk'] = opts.get('password', '')
+    opts['security'] = security or 'none'
+    return opts
+
+
 def _options(stream):
     # Map only fields supported by the URI importer. Keep provider routing,
     # listeners, local file paths, certificate files and socket options out.
     network = _text(stream, 'network', 'tcp').lower()
-    security = _text(stream, 'security').lower()
+    security = _text(stream, 'security').strip().lower()
+    if not security:
+        if stream.get('realitySettings'):
+            security = 'reality'
+        elif isinstance(stream.get('tlsSettings'), dict):
+            security = 'tls'
+        else:
+            security = 'none'
     opts = {'type': network, 'security': security}
     if security == 'tls':
         tls = stream.get('tlsSettings') or {}
@@ -34,13 +71,15 @@ def _options(stream):
             alpn = ','.join(alpn)
         if not isinstance(alpn, str):
             raise ValueError('Invalid ALPN')
-        opts.update(sni=_text(tls, 'serverName'), fp=_text(tls, 'fingerprint'), alpn=alpn,
+        opts.update(sni=_text(tls, 'serverName') or _text(tls, 'sni'), fp=_text(tls, 'fingerprint'), alpn=alpn,
                     allowinsecure=str(tls.get('allowInsecure', False)).lower())
     elif security == 'reality':
         reality = stream.get('realitySettings') or {}
-        opts.update(sni=_text(reality, 'serverName'), fp=_text(reality, 'fingerprint') or 'chrome',
+        opts.update(sni=_text(reality, 'serverName') or _text(reality, 'sni'),
+                    fp=_text(reality, 'fingerprint') or 'chrome',
                     pbk=_text(reality, 'publicKey') or _text(reality, 'password'),
-                    sid=_text(reality, 'shortId'))
+                    sid=_text(reality, 'shortId'), spx=_text(reality, 'spiderX'),
+                    pqv=_text(reality, 'mldsa65Verify'))
     if network in ('websocket', 'ws'):
         ws = stream.get('wsSettings') or {}
         headers = ws.get('headers') or {}
@@ -53,6 +92,9 @@ def _options(stream):
     elif network in ('xhttp', 'splithttp'):
         http = stream.get('xhttpSettings') or stream.get('splithttpSettings') or {}
         opts.update(type='xhttp', path=_text(http, 'path'), host=_text(http, 'host'), mode=_text(http, 'mode'))
+    elif network == 'httpupgrade':
+        http = stream.get('httpupgradeSettings') or stream.get('httpUpgradeSettings') or {}
+        opts.update(path=_text(http, 'path'), host=_text(http, 'host'))
     return opts
 
 

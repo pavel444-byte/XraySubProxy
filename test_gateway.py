@@ -210,6 +210,19 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(post('activity', {'command': 'stop'}), 200)
         self.assertFalse(json.loads(self.get('/api/activity')[1])['enabled'])
 
+    def test_plain_vless_requires_explicit_boolean_per_import(self):
+        data = {'url': 'https://provider.example/sub'}
+        headers = {'Origin': f'http://127.0.0.1:{self.server.server_port}', 'Content-Type': 'application/json'}
+        with patch('service.fetch_subscription', return_value=VLESS.replace('security=tls', 'security=none')), \
+                patch.object(self.server.gateway.gateway, '_start'):
+            for flag in (None, 'false', 1, False, True, False):
+                with self.subTest(flag=flag):
+                    payload = {**data, 'allow_plain': flag} if flag is not None else data
+                    status, body = self.get('/api/import', 'POST', headers, json.dumps(payload))
+                    self.assertEqual(status, 200 if flag is True else 400)
+                    if status == 200:
+                        self.assertEqual(json.loads(body)['nodes'][0]['security'], 'none')
+
     def test_local_panel_and_privacy(self):
         code, body = self.get('/')
         self.assertEqual(code, 200)
@@ -232,7 +245,7 @@ class PersistenceTests(unittest.TestCase):
             with patch.object(stop, 'wait', side_effect=[False, False, True]), patch.object(
                     instance.gateway, 'replace'), patch('service.fetch_subscription', return_value=VLESS) as fetch:
                 instance.run_refresh_loop(stop)
-                fetch.assert_called_once_with(instance.url)
+                fetch.assert_called_once_with(instance.url, happ=False)
                 self.assertEqual(instance.next_refresh, instance.updated_at + 1800)
 
     def test_bounded_activity(self):
@@ -261,7 +274,7 @@ class PersistenceTests(unittest.TestCase):
             self.assertNotIn('sensitive', json.dumps(second.status()))
             with patch.object(second.gateway, 'replace') as restore:
                 second.restore()
-                restore.assert_called_once_with(VLESS, [], None)
+                restore.assert_called_once_with(VLESS, [], None, allow_plain=False)
             self.assertEqual(os.stat(second.store.path).st_mode & 0o777, 0o600)
             self.assertEqual(os.stat(directory).st_mode & 0o777, 0o700)
 

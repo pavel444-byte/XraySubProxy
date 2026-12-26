@@ -125,7 +125,7 @@ class Panel(BaseHTTPRequestHandler):
             url = data['url']
             if not isinstance(url, str):
                 raise ValueError('invalid URL')
-            result = self.server.gateway.import_url(url.strip())
+            result = self.server.gateway.import_url(url.strip(), allow_plain=data.get('allow_plain', False))
         except (ValueError, KeyError, ImportErrorSafe) as exc:
             return self.respond(400, {'error': str(exc) if isinstance(exc, ImportErrorSafe) else 'Invalid request'})
         return self.respond(200, result)

@@ -21,10 +21,16 @@ import xray_profiles
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_NODES = 48
+# Some providers select their subscription format by the client's product token.
+HAPP_AGENT = 'Happ/4.8.17 (compatible; XraySubProxy/1)'
 
 
 class ImportErrorSafe(ValueError):
     """Error suitable for display without revealing subscription credentials."""
+
+
+class NoLocations(ImportErrorSafe):
+    """An HTTP 200 response without a usable subscription in the requested format."""
 
 
 class UnsupportedProfile(ValueError):
@@ -89,7 +95,7 @@ class PinnedHTTPS(http.client.HTTPSConnection):
             raise
 
 
-def fetch_subscription(url):
+def fetch_subscription(url, *, happ=False):
     try:
         original = urllib.parse.urlsplit(url).hostname
         for _ in range(5):
@@ -97,7 +103,7 @@ def fetch_subscription(url):
             if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
                     or parsed.port == 0 or len(url) > 4096):
                 raise ImportErrorSafe('Paste a full HTTPS subscription URL including its private path.')
-            body, redirect = _fetch_once(parsed, parsed.hostname == original)
+            body, redirect = _fetch_once(parsed, parsed.hostname == original, happ)
             if redirect is None:
                 return body
             url = urllib.parse.urljoin(url, redirect)
@@ -110,7 +116,7 @@ def fetch_subscription(url):
         raise ImportErrorSafe('Could not securely fetch the subscription.') from exc
 
 
-def _fetch_once(parsed, allow_private):
+def _fetch_once(parsed, allow_private, happ=False):
     port = parsed.port or 443
     target = parsed.path or '/'
     if parsed.query:
@@ -121,7 +127,8 @@ def _fetch_once(parsed, allow_private):
         conn = PinnedHTTPS(parsed.hostname, address, 8, port)
         try:
             conn.request('GET', target, headers={'Accept': 'application/json, text/plain, */*',
-                                                 'Accept-Encoding': 'identity', 'User-Agent': 'XraySubProxy/1'})
+                                                 'Accept-Encoding': 'identity',
+                                                 'User-Agent': HAPP_AGENT if happ else 'XraySubProxy/1'})
             response = conn.getresponse()
             if response.status in (301, 302, 303, 307, 308):
                 location = response.getheader('Location')
@@ -149,11 +156,35 @@ def _query(parsed):
     return {k.lower(): v[-1] for k, v in urllib.parse.parse_qs(parsed.query, keep_blank_values=True).items()}
 
 
+def _reality_settings(query):
+    if not query.get('pbk'):
+        raise UnsupportedProfile('missing REALITY public key')
+    try:
+        key = _base64(query['pbk'])
+        if len(key) != 32:
+            raise ValueError
+    except ValueError as exc:
+        raise UnsupportedProfile('invalid REALITY public key') from exc
+    short_id = query.get('sid', '')
+    if not re.fullmatch(r'(?:[0-9a-fA-F]{2}){0,8}', short_id):
+        raise UnsupportedProfile('invalid REALITY short ID')
+    reality = {'serverName': query.get('sni', ''), 'fingerprint': query.get('fp') or 'chrome',
+               'publicKey': base64.urlsafe_b64encode(key).decode().rstrip('='), 'shortId': short_id}
+    if query.get('spx'):
+        if not query['spx'].startswith('/'):
+            raise UnsupportedProfile('invalid REALITY spider path')
+        reality['spiderX'] = query['spx']
+    if query.get('pqv'):
+        if not re.fullmatch(r'[\w-]{2603}', query['pqv'], re.ASCII):
+            raise UnsupportedProfile('invalid REALITY verification key')
+        reality['mldsa65Verify'] = query['pqv']
+    return reality
+
+
 def _stream(query):
-    network = query.get('type', 'tcp').lower()
-    if network == 'raw':
-        network = 'tcp'
-    if network not in ('tcp', 'ws', 'grpc', 'xhttp'):
+    network = (query.get('type') or 'tcp').lower()
+    network = {'raw': 'tcp', 'websocket': 'ws', 'splithttp': 'xhttp'}.get(network, network)
+    if network not in ('tcp', 'ws', 'grpc', 'xhttp', 'httpupgrade'):
         raise UnsupportedProfile('unsupported transport')
     security = query.get('security', 'none').lower()
     if security not in ('none', 'tls', 'reality'):
@@ -162,7 +193,11 @@ def _stream(query):
     if network == 'ws':
         stream['wsSettings'] = {'path': query.get('path') or '/', 'headers': {'Host': query['host']}} if query.get('host') else {'path': query.get('path') or '/'}
     if network == 'xhttp':
+        if query.get('mode') and query['mode'] not in ('auto', 'stream-one', 'stream-up', 'packet-up'):
+            raise UnsupportedProfile('unsupported XHTTP mode')
         stream['xhttpSettings'] = {k: query[k] for k in ('path', 'host', 'mode') if query.get(k)}
+    if network == 'httpupgrade':
+        stream['httpupgradeSettings'] = {k: query[k] for k in ('path', 'host') if query.get(k)}
     if network == 'grpc':
         grpc = {'serviceName': query.get('servicename', '')}
         if query.get('authority'):
@@ -173,16 +208,15 @@ def _stream(query):
     if security == 'tls':
         tls = {'serverName': query.get('sni') or query.get('server_name') or ''}
         if query.get('alpn'):
-            tls['alpn'] = query['alpn'].split(',')
+            tls['alpn'] = [item.strip() for item in query['alpn'].split(',') if item.strip()]
         if query.get('fp'):
             tls['fingerprint'] = query['fp']
         stream['tlsSettings'] = tls
     if security == 'reality':
-        if not query.get('pbk'):
-            raise UnsupportedProfile('missing reality key')
-        stream['realitySettings'] = {'serverName': query.get('sni', ''), 'publicKey': query['pbk'],
-                                     'shortId': query.get('sid', ''), 'fingerprint': query.get('fp', 'chrome')}
-    if query.get('allowinsecure', '0') not in ('0', 'false', ''):
+        if network not in ('tcp', 'grpc', 'xhttp'):
+            raise UnsupportedProfile('REALITY requires TCP, gRPC or XHTTP')
+        stream['realitySettings'] = _reality_settings(query)
+    if query.get('allowinsecure', '0').lower() not in ('0', 'false', ''):
         raise UnsupportedProfile('TLS verification disabled by allowInsecure')
     return stream
 
@@ -194,25 +228,45 @@ class Node:
     protocol: str
     outbound: dict
 
+    def summary(self, port):
+        result = {'id': self.id, 'label': self.label, 'protocol': self.protocol, 'port': port}
+        if self.protocol == 'vless':
+            stream = self.outbound['streamSettings']
+            security = stream['security']
+            if security == 'none' and self.outbound['settings']['encryption'] != 'none':
+                security = 'vless-encryption'
+            result.update(network=stream['network'], security=security)
+        return result
 
-def _vless_node(profile, original=None):
+
+def _vless_node(profile, original=None, *, allow_plain=False):
     host, port, user, options = profile.host, profile.port, profile.user, profile.options
+    # Some subscription panels send a notice as a dummy VLESS location.
+    local = host in ('localhost', '127.0.0.1', '::1')
+    dummy = user.replace('-', '') == '0' * 32 or (port == 1 and options.get('security') == 'none')
+    if host in ('0.0.0.0', '::') or (local and dummy):
+        raise UnsupportedProfile('provider placeholder. Check subscription status and device requirements')
     if not host or len(host) > 253 or not port or not 1 <= port <= 65535 or not user:
         raise UnsupportedProfile('invalid VLESS endpoint')
     # Xray accepts UUIDs and short custom IDs. One invalid ID can break the whole config.
     if len(user.encode()) > 30 and not re.fullmatch(
             r'[a-fA-F0-9]{8}(?:-?[a-fA-F0-9]{4}){3}-?[a-fA-F0-9]{12}', user):
         raise UnsupportedProfile('invalid VLESS ID')
-    if options.get('encryption', 'none') != 'none':
-        raise UnsupportedProfile('unsupported encryption')
-    settings = {'address': host, 'port': port, 'id': user, 'encryption': 'none'}
+    # Xray's standard single-key VLESS Encryption profiles use an unpadded
+    # Base64url X25519 or ML-KEM-768 public key. Xray handles the protocol.
+    encryption = options.get('encryption') or 'none'
+    if encryption != 'none' and not re.fullmatch(
+            r'mlkem768x25519plus\.(native|xorpub|random)\.[01]rtt\.(?:[\w-]{43}|[\w-]{1579})',
+            encryption, re.ASCII):
+        raise UnsupportedProfile('unsupported VLESS encryption')
+    settings = {'address': host, 'port': port, 'id': user, 'encryption': encryption}
     if options.get('flow'):
         if options['flow'] not in ('xtls-rprx-vision', 'xtls-rprx-vision-udp443'):
             raise UnsupportedProfile('unsupported VLESS flow')
         settings['flow'] = options['flow']
     stream = _stream(options)
-    if stream['security'] == 'none':
-        raise UnsupportedProfile('VLESS without TLS or Reality')
+    if stream['security'] == 'none' and encryption == 'none' and not allow_plain:
+        raise UnsupportedProfile('unencrypted VLESS. Only select Allow unencrypted VLESS on a trusted network')
     label = ''.join(c for c in profile.label if c.isprintable())[:80] or host
     outbound = {'protocol': 'vless', 'settings': settings, 'streamSettings': stream}
     # Preserve existing URI-based IDs and make JSON IDs insensitive to formatting.
@@ -220,7 +274,7 @@ def _vless_node(profile, original=None):
     return Node(hashlib.sha256(identity.encode()).hexdigest()[:12], label, 'vless', outbound)
 
 
-def parse_link(link):
+def parse_link(link, *, allow_plain=False):
     parsed = urllib.parse.urlsplit(link.strip())
     proto = parsed.scheme.lower()
     if proto not in ('vless', 'vmess', 'trojan', 'ss'):
@@ -259,7 +313,8 @@ def parse_link(link):
         query = _query(parsed)
         label = urllib.parse.unquote(parsed.fragment) or host
         if proto == 'vless':
-            return _vless_node(xray_profiles.Vless(host, port, secret, label, query), link.strip())
+            profile = xray_profiles.Vless(host, port, secret, label, xray_profiles.uri_options(query))
+            return _vless_node(profile, link.strip(), allow_plain=allow_plain)
         settings = {'address': host, 'port': port, 'password': secret}
     if not host or not port or not 1 <= port <= 65535 or not secret or len(host) > 253 or len(secret) > 1024:
         raise ValueError('invalid endpoint')
@@ -276,16 +331,16 @@ def parse_link(link):
 def _subscription_entries(text):
     text = text.strip().lstrip('\ufeff').strip()
     if not text:
-        raise ImportErrorSafe('Subscription is empty.')
+        raise NoLocations('Subscription is empty.')
     if text.startswith('#'):
         text = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#')).strip()
     if not text.startswith(('{', '[', '<')) and '://' not in text:
         try:
             text = _base64(''.join(text.split())).decode('utf-8-sig').strip()
         except (ValueError, UnicodeError) as exc:
-            raise ImportErrorSafe('Expected an Xray JSON subscription or a list of proxy links.') from exc
+            raise NoLocations('Expected an Xray JSON subscription or a list of proxy links.') from exc
     if text.lower().startswith(('<html', '<!doctype html')):
-        raise ImportErrorSafe('The link returned a web page. Copy the full subscription URL for your Xray client.')
+        raise NoLocations('The link returned a web page. Copy the full subscription URL for your Xray client.')
     if text.startswith(('{', '[')):
         try:
             yield from xray_profiles.entries(text)
@@ -298,7 +353,7 @@ def _subscription_entries(text):
                 yield line
 
 
-def parse_subscription(text):
+def parse_subscription(text, *, allow_plain=False):
     nodes, seen = [], set()
     count = 0
     reasons = Counter()
@@ -309,7 +364,8 @@ def parse_subscription(text):
             reasons['missing or invalid VLESS outbound in JSON'] += 1
             continue
         try:
-            node = parse_link(entry) if isinstance(entry, str) else _vless_node(entry)
+            node = (parse_link(entry, allow_plain=allow_plain) if isinstance(entry, str)
+                    else _vless_node(entry, allow_plain=allow_plain))
         except UnsupportedProfile as exc:
             reasons[str(exc)] += 1
             continue
@@ -323,7 +379,7 @@ def parse_subscription(text):
                 raise ImportErrorSafe(f'Subscription has more than {MAX_NODES} supported servers.')
     if not nodes:
         detail = ', '.join(f'{total} × {reason}' for reason, total in reasons.most_common(3))
-        raise ImportErrorSafe('No supported locations found. ' + (detail or 'The subscription has no entries.'))
+        raise NoLocations('No supported locations found. ' + (detail or 'The subscription has no entries.'))
     return nodes, count - len(nodes)
 
 
@@ -445,9 +501,9 @@ class Gateway:
         self.config_path = None
         self.lock = threading.Lock()
 
-    def replace(self, text, routes=None, share_key=None):
+    def replace(self, text, routes=None, share_key=None, *, allow_plain=False):
         routes = self.routes if routes is None else routes
-        nodes, skipped = parse_subscription(text)
+        nodes, skipped = parse_subscription(text, allow_plain=allow_plain)
         config = build_config(nodes, self.bind, self.base_port, self.password, routes, share_key, self.share_bind)
         with self.lock:
             # Stop the previous listener before binding the same ports. Restore it on failure.
@@ -506,5 +562,4 @@ class Gateway:
     def status(self):
         return {'running': self.process is not None and self.process.poll() is None,
                 'bind': self.bind, 'base_port': self.base_port, 'username': 'proxy',
-                'skipped': self.skipped, 'nodes': [{'id': n.id, 'label': n.label, 'protocol': n.protocol,
-                                                  'port': self.base_port + i} for i, n in enumerate(self.nodes)]}
+                'skipped': self.skipped, 'nodes': [n.summary(self.base_port + i) for i, n in enumerate(self.nodes)]}

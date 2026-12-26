@@ -41,7 +41,22 @@ Paste the full provider HTTPS URL in **Overview**. The importer recognizes both 
 - **Happ / Xray JSON** supports single profiles, arrays and consecutive JSON profiles. The gateway extracts VLESS endpoints from flat settings and older `settings.vnext[].users[]` entries. It preserves location names, TLS server names, WebSocket paths and hosts, and gRPC service names, authority and multi-mode settings. The gateway supplies its own listeners, routing and DNS. Provider routing rules, automatic server selection, scripts and local file references are never installed.
 - **Link lists** support `vless://`, `vmess://`, `trojan://` and `ss://`. VMess and Shadowsocks formats vary by provider. Clash YAML and advanced plugin transports are unsupported.
 
-Supported transports are TCP (including RAW), WebSocket, basic XHTTP and gRPC. VLESS requires TLS with certificate verification or Reality. The importer skips unsupported entries, counts duplicates and rejects feeds with more than 48 supported locations. HTTPS responses are limited to 2 MiB to accommodate multi-location JSON. The importer verifies certificates, pins each resolved address and follows up to four HTTPS redirects. The status endpoint omits the provider URL and passwords.
+If Happ shows many locations but the gateway receives only a placeholder or no supported locations, the gateway retries the same URL once with a Happ-compatible User-Agent. It remembers the working format for refreshes. Both requests use the same HTTPS and redirect checks. If both formats return a provider notice, check the subscription status and any device registration requirements with your provider. The gateway does not send a device ID.
+
+### VLESS connections to the provider
+
+**Locations** shows the transport and security mode for each VLESS server. These settings apply between the gateway and provider. The link you share with your VPN app continues to use WebSocket over TLS.
+
+| Mode | Supported profiles |
+| --- | --- |
+| TLS | TCP/RAW, WebSocket, gRPC, HTTPUpgrade and basic XHTTP/SplitHTTP with certificate verification |
+| REALITY | TCP/RAW, gRPC and basic XHTTP, including Vision on TCP. The importer accepts `publicKey` and `password` in Xray JSON and `pbk` in links. |
+| VLESS Encryption | Standard single-key Xray `mlkem768x25519plus` profiles, including those with `security=none` |
+| Unencrypted | Off by default. To allow plain VLESS on a trusted network, open **Overview → VLESS import options**, check **Allow unencrypted VLESS** and import the link. |
+
+Plain VLESS can expose credentials, destinations and unencrypted application data on the way to the provider. The opt-in persists for refreshes of that subscription and resets for each new import. It never disables certificate verification. Leave it off for TLS or REALITY profiles, even if their VLESS `encryption` field says `none`.
+
+The importer skips unsupported entries, counts duplicates and rejects feeds with more than 48 supported locations. HTTPS responses are limited to 2 MiB to accommodate multi-location JSON. The importer verifies certificates, pins each resolved address and follows up to four HTTPS redirects. The status endpoint omits the provider URL and passwords.
 
 For example, paste `https://provider.example:8443/sub/your-token?format=vless` with your provider’s actual hostname and private path. The gateway saves the original link for refreshes. No domain list or Docker restart is needed to change providers. Importing a new subscription replaces the previous one after validation.
 

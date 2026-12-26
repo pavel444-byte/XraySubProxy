@@ -38,8 +38,14 @@
                 placeholder="https://provider.example/sub/your-token"
               /><button class="primary" id="submit">Import locations ↗</button>
             </form>
+            <details id="import-options">
+              <summary>VLESS import options</summary>
+              <label><input type="checkbox" id="allow-plain" autocomplete="off" /> Allow unencrypted VLESS</label>
+              <p>For trusted networks only. Plain VLESS exposes the location credential and traffic to anyone
+                on the path to the provider. This choice applies to this import and its refreshes.</p>
+            </details>
             <div class="actions">
-              <small>Happ / Xray JSON · VLESS · VMess · Trojan · Shadowsocks</small>
+              <small>Happ / Xray JSON · VLESS · TLS · REALITY · VMess · Trojan · Shadowsocks</small>
             </div>
           </div>
           <div class="art"><img src="orbit.svg" alt="" /></div>
@@ -343,7 +349,11 @@
           : s.subscription_saved
             ? "Offline"
             : "Awaiting import";
-        $("warning").textContent = s.refresh_error || "";
+        const plain = s.nodes.some((n) => n.protocol === "vless" && n.security === "none");
+        $("warning").textContent = [
+          s.refresh_error,
+          plain && "Locations marked Unencrypted use plain VLESS between the gateway and provider.",
+        ].filter(Boolean).join(" ");
         $("count").textContent = s.nodes.length;
         $("total").textContent = s.routes.length;
         $("next").textContent = clock(s.next_refresh);
@@ -374,8 +384,10 @@
         box.replaceChildren();
         for (const n of state.nodes) {
           const address = (state.bind === "0.0.0.0" ? location.hostname : state.bind) + ":" + n.port;
+          const security = n.security === "none" ? "Unencrypted" : n.security;
+          const protocol = [n.protocol, n.network, security].filter(Boolean).join(" · ");
           if (
-            ![n.label, n.protocol, address]
+            ![n.label, protocol, address]
               .join(" ")
               .toLowerCase()
               .includes($("search").value.toLowerCase())
@@ -383,7 +395,7 @@
             continue;
           const card = element("article", "");
           card.append(
-            element("small", n.protocol, "tag"),
+            element("small", protocol, "tag"),
             element("h3", n.label),
             element("p", address),
             button("Copy address", async () => {
@@ -530,7 +542,11 @@
           } else {
             render(s);
             if (path === "settings" && body.routes === draft) resetRules();
-            if (path === "import") $("url").value = "";
+            if (path === "import") {
+              $("url").value = "";
+              $("allow-plain").checked = false;
+              $("import-options").open = false;
+            }
           }
           if (path === "import") {
             location.hash = "locations";
@@ -551,7 +567,7 @@
               "Replace the saved subscription? Location ports may change.",
             ))
         )
-          change("import", { url: $("url").value.trim() });
+          change("import", { url: $("url").value.trim(), allow_plain: $("allow-plain").checked });
       };
       $("schedule").onsubmit = (e) => {
         e.preventDefault();

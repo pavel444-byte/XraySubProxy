@@ -5,10 +5,17 @@ import secrets
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 from sharing import check_routes, feed_path, links
-from gateway import Gateway, ImportErrorSafe, fetch_subscription, validate_routes
+from gateway import Gateway, ImportErrorSafe, NoLocations, fetch_subscription, validate_routes
+
+
+@dataclass(frozen=True)
+class ImportOptions:
+    allow_plain: bool = False
+    happ: bool = False
 
 
 class StateStore:
@@ -49,6 +56,7 @@ class Service:
         self.gateway.password = saved.get('password') or secrets.token_hex(24)
         self.url = saved.get('url')
         self.text = saved.get('text')
+        self.options = ImportOptions(saved.get('allow_plain') is True, saved.get('happ') is True)
         self.updated_at = saved.get('updated_at')
         self.lock = threading.RLock()
         self.update_lock = threading.Lock()
@@ -69,7 +77,7 @@ class Service:
 
     def restore(self):
         if self.text:
-            self.gateway.replace(self.text, self.routes, self.share_key)
+            self.gateway.replace(self.text, self.routes, self.share_key, allow_plain=self.options.allow_plain)
 
     def status(self):
         with self.lock:
@@ -80,20 +88,23 @@ class Service:
                           minutes=self.interval or self.default_minutes, next_refresh=self.next_refresh)
             return result
 
-    def apply(self, url, text, updated_at, routes, interval, key):
+    def apply(self, url, text, updated_at, routes, interval, key, options=None):
         with self.lock:
+            options = options or self.options
             changed = text and (text != self.text or routes != self.routes or key != self.share_key
+                                or options.allow_plain != self.options.allow_plain
                                 or not self.gateway.status()['running'])
             if changed:
-                self.gateway.replace(text, routes, key)
+                self.gateway.replace(text, routes, key, allow_plain=options.allow_plain)
             try:
                 self.store.write(dict(url=url, text=text, updated_at=updated_at, routes=routes,
                                       interval=interval, domain=self.domain, share_key=key,
+                                      allow_plain=options.allow_plain, happ=options.happ,
                                       password=self.gateway.password))
             except OSError as exc:
                 if changed:
                     if self.text:
-                        self.gateway.replace(self.text, self.routes, self.share_key)
+                        self.restore()
                     else:
                         self.gateway.stop()
                         self.gateway.nodes = []
@@ -101,6 +112,7 @@ class Service:
                 raise ImportErrorSafe('Could not save state. Check storage permissions and space.') from exc
             self.url, self.text, self.updated_at = url, text, updated_at
             self.routes, self.interval, self.share_key = routes, interval, key
+            self.options = options
 
     def share(self, command, node_id=None):
         if command == 'check':
@@ -140,24 +152,35 @@ class Service:
                 self.schedule()
             return self.status()
 
-    def import_url(self, url):
+    def import_url(self, url, *, allow_plain=False):
+        if type(allow_plain) is not bool:
+            raise ImportErrorSafe('Invalid unencrypted VLESS option.')
         with self.update_lock:
-            return self._import(url)
+            return self._import(url, ImportOptions(allow_plain=allow_plain))
 
-    def _import(self, url):
-        text = fetch_subscription(url)
-        with self.lock:
-            self.apply(url, text, int(time.time()), self.routes, self.interval, self.share_key)
-            self.last_error = None
-            self.schedule()
-            return self.status()
+    def _import(self, url, options):
+        # Only negotiate a different format after a successful HTTP response with
+        # no usable locations. Do not retry authentication, network or Xray errors.
+        for happ in (options.happ, not options.happ):
+            text = fetch_subscription(url, happ=happ)
+            with self.lock:
+                try:
+                    self.apply(url, text, int(time.time()), self.routes, self.interval, self.share_key,
+                               ImportOptions(options.allow_plain, happ))
+                except NoLocations:
+                    if happ != options.happ:
+                        raise
+                    continue
+                self.last_error = None
+                self.schedule()
+                return self.status()
 
     def refresh(self):
         with self.update_lock:
             if not self.url:
                 raise ImportErrorSafe('Import a subscription first.')
             try:
-                return self._import(self.url)
+                return self._import(self.url, self.options)
             except ImportErrorSafe as exc:
                 with self.lock:
                     self.last_error = str(exc)
