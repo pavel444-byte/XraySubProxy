@@ -26,8 +26,7 @@
             <small>01 / Gateway console</small>
             <h1>One link.<br /><em>Every exit.</em></h1>
             <p id="intro">
-              Import a trusted HTTPS subscription to create a shared SOCKS5 port
-              for each supported location. To browse websites, configure your client with a proxy from Locations.
+              Paste the full HTTPS subscription link from your Xray client, including the private path and token. All supported locations will appear in Locations.
             </p>
             <form id="import">
               <input
@@ -36,8 +35,8 @@
                 type="password"
                 autocomplete="off"
                 required
-                placeholder="https://provider.example/subscription"
-              /><button class="primary" id="submit">Import link ↗</button>
+                placeholder="https://provider.example/sub/your-token"
+              /><button class="primary" id="submit">Import locations ↗</button>
             </form>
             <div class="actions">
               <small>VLESS · VMess · Trojan · Shadowsocks</small>
@@ -513,7 +512,10 @@
             if (path === "settings" && body.routes === draft) resetRules();
             if (path === "import") $("url").value = "";
           }
-          notify("Updated", true);
+          if (path === "import") {
+            location.hash = "locations";
+            notify(`Imported ${s.nodes.length} locations. Skipped ${s.skipped} entries.`, true);
+          } else notify("Updated", true);
         } catch (e) {
           notify(e.message);
         } finally {

@@ -37,28 +37,24 @@ _PRIVATE_FEEDS = tuple(map(ipaddress.ip_network, (
 )))
 
 
-def _subscription_addresses(hostname):
-    trusted = {name.strip().lower() for name in
-               os.getenv('PRIVATE_SUBSCRIPTION_HOSTS', '').split(',') if name.strip()}
-    addresses = []
-    for info in socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM):
+def _subscription_addresses(hostname, port, allow_private):
+    public, private = set(), set()
+    for info in socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM):
         ip = ipaddress.ip_address(info[4][0])
         if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
             ip = ip.ipv4_mapped
         if ip.is_global and not ip.is_multicast:
-            addresses.append(str(ip))
-        elif hostname in trusted and any(ip in network for network in _PRIVATE_FEEDS):
-            addresses.append(str(ip))
-    if not addresses:
-        raise ImportErrorSafe(
-            'DNS returned no usable subscription address. Check DNS or add the exact trusted '
-            'LAN or VPN hostname to PRIVATE_SUBSCRIPTION_HOSTS in .env and recreate the gateway.')
-    return sorted(set(addresses))[:8]
+            public.add(str(ip))
+        elif allow_private and any(ip in network for network in _PRIVATE_FEEDS):
+            private.add(str(ip))
+    if not public and not private:
+        raise ImportErrorSafe('No usable subscription address. Check the gateway DNS and VPN settings.')
+    return sorted(public or private)[:8]
 
 
 class PinnedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, hostname, ip, timeout):
-        super().__init__(hostname, timeout=timeout, context=ssl.create_default_context())
+    def __init__(self, hostname, ip, timeout, port=443):
+        super().__init__(hostname, port=port, timeout=timeout, context=ssl.create_default_context())
         self.ip = ip
 
     def connect(self):
@@ -71,36 +67,58 @@ class PinnedHTTPS(http.client.HTTPSConnection):
 
 
 def fetch_subscription(url):
-    parsed = urllib.parse.urlsplit(url)
-    if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
-            or parsed.port not in (None, 443) or parsed.fragment or len(url) > 4096):
-        raise ImportErrorSafe('Use a standard HTTPS subscription URL without embedded credentials.')
     try:
-        for address in _subscription_addresses(parsed.hostname):
-            conn = PinnedHTTPS(parsed.hostname, address, 8)
-            try:
-                conn.request('GET', urllib.parse.urlunsplit(('', '', parsed.path or '/', parsed.query, '')),
-                             headers={'Accept-Encoding': 'identity', 'User-Agent': 'XraySubProxy/1'})
-                response = conn.getresponse()
-                if response.status != 200:
-                    raise ImportErrorSafe(f'Subscription returned HTTP {response.status}. Redirects are not followed.')
-                if int(response.getheader('Content-Length', '0')) > MAX_BYTES:
-                    raise ImportErrorSafe('Subscription exceeds 256 KiB.')
-                body = response.read(MAX_BYTES + 1)
-                if len(body) > MAX_BYTES:
-                    raise ImportErrorSafe('Subscription exceeds 256 KiB.')
-                return body.decode('utf-8-sig')
-            except (OSError, http.client.HTTPException):
-                # Retry only connection/transport failures against another validated IP.
-                pass
-            finally:
-                conn.close()
-        raise ImportErrorSafe('Could not securely fetch the subscription.')
+        original = urllib.parse.urlsplit(url).hostname
+        for _ in range(5):
+            parsed = urllib.parse.urlsplit(url)
+            if (parsed.scheme != 'https' or not parsed.hostname or parsed.username is not None
+                    or parsed.port == 0 or len(url) > 4096):
+                raise ImportErrorSafe('Paste a full HTTPS subscription URL including its private path.')
+            body, redirect = _fetch_once(parsed, parsed.hostname == original)
+            if redirect is None:
+                return body
+            url = urllib.parse.urljoin(url, redirect)
+        raise ImportErrorSafe('Too many subscription redirects.')
     except ImportErrorSafe:
         raise
+    except socket.gaierror as exc:
+        raise ImportErrorSafe('Subscription DNS lookup failed. Check the hostname and gateway DNS.') from exc
     except (OSError, UnicodeError, ValueError) as exc:
         raise ImportErrorSafe('Could not securely fetch the subscription.') from exc
 
+
+def _fetch_once(parsed, allow_private):
+    port = parsed.port or 443
+    target = parsed.path or '/'
+    if parsed.query:
+        target += '?' + parsed.query
+    target = urllib.parse.quote(target, safe="/?:@!$&'()*+,;=-._~%[]")
+    error = 'Cannot connect to the subscription server. Check the gateway network or VPN.'
+    for address in _subscription_addresses(parsed.hostname, port, allow_private):
+        conn = PinnedHTTPS(parsed.hostname, address, 8, port)
+        try:
+            conn.request('GET', target, headers={'Accept-Encoding': 'identity', 'User-Agent': 'XraySubProxy/1'})
+            response = conn.getresponse()
+            if response.status in (301, 302, 303, 307, 308):
+                location = response.getheader('Location')
+                if not location:
+                    raise ImportErrorSafe('Subscription redirect has no destination.')
+                return None, location
+            if response.status != 200:
+                raise ImportErrorSafe(f'Subscription returned HTTP {response.status}. Check the full link and token.')
+            if int(response.getheader('Content-Length', '0')) > MAX_BYTES:
+                raise ImportErrorSafe('Subscription exceeds 256 KiB.')
+            body = response.read(MAX_BYTES + 1)
+            if len(body) > MAX_BYTES:
+                raise ImportErrorSafe('Subscription exceeds 256 KiB.')
+            return body.decode('utf-8-sig'), None
+        except ssl.SSLCertVerificationError:
+            error = 'Subscription TLS certificate verification failed. Check the hostname and gateway clock.'
+        except (OSError, http.client.HTTPException):
+            continue
+        finally:
+            conn.close()
+    raise ImportErrorSafe(error)
 
 
 def _query(parsed):
@@ -109,7 +127,9 @@ def _query(parsed):
 
 def _stream(query):
     network = query.get('type', 'tcp').lower()
-    if network not in ('tcp', 'ws', 'grpc'):
+    if network == 'raw':
+        network = 'tcp'
+    if network not in ('tcp', 'ws', 'grpc', 'xhttp'):
         raise ValueError('unsupported transport')
     security = query.get('security', 'none').lower()
     if security not in ('none', 'tls', 'reality'):
@@ -117,6 +137,8 @@ def _stream(query):
     stream = {'network': network, 'security': security}
     if network == 'ws':
         stream['wsSettings'] = {'path': query.get('path') or '/', 'headers': {'Host': query['host']}} if query.get('host') else {'path': query.get('path') or '/'}
+    if network == 'xhttp':
+        stream['xhttpSettings'] = {k: query[k] for k in ('path', 'host', 'mode') if query.get(k)}
     if network == 'grpc':
         stream['grpcSettings'] = {'serviceName': query.get('servicename', '')}
     if security == 'tls':
@@ -209,12 +231,14 @@ def parse_subscription(text):
     text = text.strip()
     if not text:
         raise ImportErrorSafe('Subscription is empty.')
-    if not any(text.startswith(prefix) for prefix in ('vless://', 'vmess://', 'trojan://', 'ss://')):
+    if text.lower().startswith(('<html', '<!doctype html')):
+        raise ImportErrorSafe('The link returned a web page. Copy the full subscription URL for your Xray client.')
+    if '://' not in text:
         try:
             text = _base64(''.join(text.split())).decode('utf-8-sig')
         except (ValueError, UnicodeError) as exc:
             raise ImportErrorSafe('Expected a base64 or plain-text URI subscription.') from exc
-    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith('#')]
+    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')]
     if len(lines) > 500:
         raise ImportErrorSafe('Subscription contains too many entries.')
     nodes, seen = [], set()

@@ -50,43 +50,66 @@ class ParserTests(unittest.TestCase):
             with self.subTest(link=link), self.assertRaises(ValueError):
                 gateway.parse_link(link)
 
-    def test_public_host_only_and_no_redirect(self):
+    def test_invalid_subscription_destinations(self):
         for url in ('http://example.com/sub', 'https://127.0.0.1/sub', 'https://localhost/sub',
-                    'https://example.com:444/sub', 'https://user:pass@example.com/sub'):
+                    'https://example.com:0/sub', 'https://user:pass@example.com/sub',
+                    'https://169.254.169.254/sub', 'https://[::ffff:127.0.0.1]/sub'):
             with self.subTest(url=url), self.assertRaises(gateway.ImportErrorSafe):
                 gateway.fetch_subscription(url)
-        with patch('gateway.socket.getaddrinfo', return_value=[(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('10.0.0.1', 443))]):
-            with self.assertRaises(gateway.ImportErrorSafe):
-                gateway.fetch_subscription('https://provider.example/sub')
-        with patch('gateway.socket.getaddrinfo', return_value=[(socket.AF_INET, socket.SOCK_STREAM, 0, '', ('1.1.1.1', 443))]):
-            with patch('gateway.PinnedHTTPS') as conn:
-                conn.return_value.getresponse.return_value.status = 302
-                with self.assertRaisesRegex(gateway.ImportErrorSafe, 'Redirects are not followed'):
-                    gateway.fetch_subscription('https://provider.example/sub')
-                self.assertEqual(conn.call_args.args[:2], ('provider.example', '1.1.1.1'))
 
-
-    def test_mixed_dns_uses_only_eligible_addresses(self):
+    def test_mixed_dns_prefers_public_addresses(self):
         answers = [(socket.AF_INET, socket.SOCK_STREAM, 0, '', (ip, 443))
                    for ip in ('127.0.0.1', '10.0.0.1', '8.8.8.8', '169.254.169.254')]
-        with patch('gateway.socket.getaddrinfo', return_value=answers), patch.dict(
-                os.environ, PRIVATE_SUBSCRIPTION_HOSTS='other.test, Provider.Example'):
-            self.assertEqual(gateway._subscription_addresses('sub.provider.example'), ['8.8.8.8'])
-            self.assertEqual(gateway._subscription_addresses('provider.example'), ['10.0.0.1', '8.8.8.8'])
+        with patch('gateway.socket.getaddrinfo', return_value=answers):
+            self.assertEqual(gateway._subscription_addresses('provider.example', 443, True), ['8.8.8.8'])
 
-    def test_private_subscription_requires_exact_host_and_keeps_tls_name(self):
-        answer = (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('198.18.1.2', 443))
-        with patch('gateway.socket.getaddrinfo', return_value=[answer]), patch.dict(
-                os.environ, PRIVATE_SUBSCRIPTION_HOSTS='feed.test'), patch('gateway.PinnedHTTPS') as conn:
-            with self.assertRaisesRegex(gateway.ImportErrorSafe, 'PRIVATE_SUBSCRIPTION_HOSTS'):
-                gateway.fetch_subscription('https://other.test/sub')
-            conn.assert_not_called()
+    def test_full_private_feed_and_refresh(self):
+        answer = (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('198.18.1.2', 8443))
+        url = 'https://feed.test:8443/sub/abc%2Fdef?token=a+b%3D&v=1#label'
+        with tempfile.TemporaryDirectory() as directory, patch(
+                'gateway.socket.getaddrinfo', return_value=[answer]), patch('gateway.PinnedHTTPS') as conn:
             response = conn.return_value.getresponse.return_value
             response.status = 200
-            response.getheader.return_value = '4'
-            response.read.return_value = b'test'
-            self.assertEqual(gateway.fetch_subscription('https://feed.test/sub'), 'test')
-            conn.assert_called_once_with('feed.test', '198.18.1.2', 8)
+            response.getheader.return_value = '0'
+            response.read.return_value = ('#profile-title: example\n' + VLESS + '\n' +
+                VLESS.replace('type=ws', 'type=raw').replace('France', 'Japan')).encode()
+            for method in ('import', 'refresh'):
+                instance = service.Service('127.0.0.1', 11080, 'xray', directory)
+                with patch.object(instance.gateway, 'replace'):
+                    if method == 'import':
+                        instance.import_url(url)
+                    else:
+                        instance.refresh()
+                self.assertEqual(len(gateway.parse_subscription(instance.text)[0]), 2)
+                self.assertEqual(instance.url, url)
+                self.assertNotIn('abc%2Fdef', json.dumps(instance.status()))
+            self.assertEqual(conn.call_count, 2)
+            conn.assert_called_with('feed.test', '198.18.1.2', 8, 8443)
+            for call in conn.return_value.request.call_args_list:
+                self.assertEqual(call.args, ('GET', '/sub/abc%2Fdef?token=a+b%3D&v=1'))
+
+    def test_redirects_revalidate_destinations(self):
+        answer = (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('10.0.0.2', 443))
+        for target in ('http://feed.test/sub', 'https://internal.test/sub', '/loop'):
+            with patch('gateway.socket.getaddrinfo', return_value=[answer]), patch('gateway.PinnedHTTPS') as conn:
+                response = conn.return_value.getresponse.return_value
+                response.status = 302
+                response.getheader.return_value = target
+                with self.assertRaises(gateway.ImportErrorSafe):
+                    gateway.fetch_subscription('https://feed.test/sub')
+                self.assertEqual(conn.call_count, 5 if target == '/loop' else 1)
+
+    def test_relative_redirect_and_xhttp_path(self):
+        answer = (socket.AF_INET, socket.SOCK_STREAM, 0, '', ('10.0.0.2', 443))
+        with patch('gateway.socket.getaddrinfo', return_value=[answer]), patch('gateway.PinnedHTTPS') as conn:
+            first, second = unittest.mock.MagicMock(), unittest.mock.MagicMock()
+            conn.return_value.getresponse.side_effect = [first, second]
+            first.status, first.getheader.return_value = 307, '/full?token=abc'
+            second.status, second.getheader.return_value = 200, '0'
+            second.read.return_value = base64.b64encode(VLESS.replace('type=ws', 'type=xhttp').encode())
+            nodes, _ = gateway.parse_subscription(gateway.fetch_subscription('https://feed.test/sub'))
+            self.assertEqual(conn.return_value.request.call_args.args[1], '/full?token=abc')
+            self.assertEqual(nodes[0].outbound['streamSettings']['xhttpSettings']['path'], '/ws')
 
     def test_public_address_fallback_without_redirects(self):
         addresses = [(socket.AF_INET6, socket.SOCK_STREAM, 0, '', ('2001:4860:4860::8888', 443, 0, 0)),

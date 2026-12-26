@@ -108,7 +108,7 @@ class Panel(BaseHTTPRequestHandler):
             return self.respond(404, {'error': 'Not found'})
         try:
             size = int(self.headers.get('Content-Length', '0'))
-            limit = 32768 if self.path == '/api/settings' else 4096
+            limit = 32768 if self.path in ('/api/settings', '/api/import') else 4096
             if not 0 < size <= limit or self.headers.get('Content-Type') != 'application/json':
                 return self.respond(400, {'error': 'Invalid request'})
             data = json.loads(self.rfile.read(size))
@@ -125,7 +125,7 @@ class Panel(BaseHTTPRequestHandler):
             url = data['url']
             if not isinstance(url, str):
                 raise ValueError('invalid URL')
-            result = self.server.gateway.import_url(url)
+            result = self.server.gateway.import_url(url.strip())
         except (ValueError, KeyError, ImportErrorSafe) as exc:
             return self.respond(400, {'error': str(exc) if isinstance(exc, ImportErrorSafe) else 'Invalid request'})
         return self.respond(200, result)
