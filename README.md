@@ -34,7 +34,14 @@ Install the [official Xray-core binary](https://github.com/XTLS/Xray-core/releas
 
 By default SOCKS listeners bind to loopback and start at port 11080; `--base-port` changes this. The gateway imports up to 48 locations on consecutive ports. The password persists across restarts once a subscription has been imported. Xray's temporary config contains provider credentials, is created with owner-only permissions, and is deleted on shutdown. Never expose SOCKS directly to the public Internet: SOCKS authentication is **not encrypted on the LAN**. Use a trusted network or an encrypted tunnel for remote clients. The program validates the bind address but does not enforce firewall subnet rules.
 
-Supported inputs: plain-text or base64 lists of `vless://`, `vmess://`, `trojan://`, and `ss://` links. Supported transports are TCP (including RAW), WebSocket, basic XHTTP and gRPC; supported TLS modes are TLS and Reality. Unsupported nodes are skipped and counted. Provider-specific JSON, Clash YAML, advanced plugin transports, and arbitrary Xray JSON are not accepted. VMess and Shadowsocks URI formats vary by provider; check that your provider exports compatible links. Insecure VLESS without transport security and `allowInsecure` are rejected. The importer verifies HTTPS certificates, pins the selected IP on each request, limits responses to 256 KiB and follows up to four HTTPS redirects. The status endpoint omits the provider URL and passwords.
+## Subscription formats
+
+Paste the full provider HTTPS URL in **Overview**. The importer recognizes both plain and Base64 versions of these formats.
+
+- **Happ / Xray JSON** supports single profiles, arrays and consecutive JSON profiles. The gateway extracts VLESS endpoints from flat settings and older `settings.vnext[].users[]` entries. It preserves location names, TLS server names, WebSocket paths and hosts, and gRPC service names, authority and multi-mode settings. The gateway supplies its own listeners, routing and DNS. Provider routing rules, automatic server selection, scripts and local file references are never installed.
+- **Link lists** support `vless://`, `vmess://`, `trojan://` and `ss://`. VMess and Shadowsocks formats vary by provider. Clash YAML and advanced plugin transports are unsupported.
+
+Supported transports are TCP (including RAW), WebSocket, basic XHTTP and gRPC. VLESS requires TLS with certificate verification or Reality. The importer skips unsupported entries, counts duplicates and rejects feeds with more than 48 supported locations. HTTPS responses are limited to 2 MiB to accommodate multi-location JSON. The importer verifies certificates, pins each resolved address and follows up to four HTTPS redirects. The status endpoint omits the provider URL and passwords.
 
 For example, paste `https://provider.example:8443/sub/your-token?format=vless` with your provider’s actual hostname and private path. The gateway saves the original link for refreshes. No domain list or Docker restart is needed to change providers. Importing a new subscription replaces the previous one after validation.
 

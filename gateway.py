@@ -13,17 +13,22 @@ import tempfile
 import threading
 import time
 import urllib.parse
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 
 import sharing
+import xray_profiles
 
-MAX_BYTES = 256 * 1024
+MAX_BYTES = 2 * 1024 * 1024
 MAX_NODES = 48
 
 
 class ImportErrorSafe(ValueError):
     """Error suitable for display without revealing subscription credentials."""
+
+
+class UnsupportedProfile(ValueError):
+    """Static rejection reason. Never include a provider value in this message."""
 
 
 def _base64(value):
@@ -115,7 +120,8 @@ def _fetch_once(parsed, allow_private):
     for address in _subscription_addresses(parsed.hostname, port, allow_private):
         conn = PinnedHTTPS(parsed.hostname, address, 8, port)
         try:
-            conn.request('GET', target, headers={'Accept-Encoding': 'identity', 'User-Agent': 'XraySubProxy/1'})
+            conn.request('GET', target, headers={'Accept': 'application/json, text/plain, */*',
+                                                 'Accept-Encoding': 'identity', 'User-Agent': 'XraySubProxy/1'})
             response = conn.getresponse()
             if response.status in (301, 302, 303, 307, 308):
                 location = response.getheader('Location')
@@ -125,10 +131,10 @@ def _fetch_once(parsed, allow_private):
             if response.status != 200:
                 raise ImportErrorSafe(f'Subscription returned HTTP {response.status}. Check the full link and token.')
             if int(response.getheader('Content-Length', '0')) > MAX_BYTES:
-                raise ImportErrorSafe('Subscription exceeds 256 KiB.')
+                raise ImportErrorSafe('Subscription exceeds 2 MiB.')
             body = response.read(MAX_BYTES + 1)
             if len(body) > MAX_BYTES:
-                raise ImportErrorSafe('Subscription exceeds 256 KiB.')
+                raise ImportErrorSafe('Subscription exceeds 2 MiB.')
             return body.decode('utf-8-sig'), None
         except ssl.SSLCertVerificationError:
             error = 'Subscription TLS certificate verification failed. Check the hostname and gateway clock.'
@@ -148,17 +154,22 @@ def _stream(query):
     if network == 'raw':
         network = 'tcp'
     if network not in ('tcp', 'ws', 'grpc', 'xhttp'):
-        raise ValueError('unsupported transport')
+        raise UnsupportedProfile('unsupported transport')
     security = query.get('security', 'none').lower()
     if security not in ('none', 'tls', 'reality'):
-        raise ValueError('unsupported security')
+        raise UnsupportedProfile('unsupported security')
     stream = {'network': network, 'security': security}
     if network == 'ws':
         stream['wsSettings'] = {'path': query.get('path') or '/', 'headers': {'Host': query['host']}} if query.get('host') else {'path': query.get('path') or '/'}
     if network == 'xhttp':
         stream['xhttpSettings'] = {k: query[k] for k in ('path', 'host', 'mode') if query.get(k)}
     if network == 'grpc':
-        stream['grpcSettings'] = {'serviceName': query.get('servicename', '')}
+        grpc = {'serviceName': query.get('servicename', '')}
+        if query.get('authority'):
+            grpc['authority'] = query['authority']
+        if query.get('mode') == 'multi':
+            grpc['multiMode'] = True
+        stream['grpcSettings'] = grpc
     if security == 'tls':
         tls = {'serverName': query.get('sni') or query.get('server_name') or ''}
         if query.get('alpn'):
@@ -168,11 +179,11 @@ def _stream(query):
         stream['tlsSettings'] = tls
     if security == 'reality':
         if not query.get('pbk'):
-            raise ValueError('missing reality key')
+            raise UnsupportedProfile('missing reality key')
         stream['realitySettings'] = {'serverName': query.get('sni', ''), 'publicKey': query['pbk'],
                                      'shortId': query.get('sid', ''), 'fingerprint': query.get('fp', 'chrome')}
     if query.get('allowinsecure', '0') not in ('0', 'false', ''):
-        raise ValueError('insecure TLS is not supported')
+        raise UnsupportedProfile('TLS verification disabled by allowInsecure')
     return stream
 
 
@@ -182,6 +193,31 @@ class Node:
     label: str
     protocol: str
     outbound: dict
+
+
+def _vless_node(profile, original=None):
+    host, port, user, options = profile.host, profile.port, profile.user, profile.options
+    if not host or len(host) > 253 or not port or not 1 <= port <= 65535 or not user:
+        raise UnsupportedProfile('invalid VLESS endpoint')
+    # Xray accepts UUIDs and short custom IDs. One invalid ID can break the whole config.
+    if len(user.encode()) > 30 and not re.fullmatch(
+            r'[a-fA-F0-9]{8}(?:-?[a-fA-F0-9]{4}){3}-?[a-fA-F0-9]{12}', user):
+        raise UnsupportedProfile('invalid VLESS ID')
+    if options.get('encryption', 'none') != 'none':
+        raise UnsupportedProfile('unsupported encryption')
+    settings = {'address': host, 'port': port, 'id': user, 'encryption': 'none'}
+    if options.get('flow'):
+        if options['flow'] not in ('xtls-rprx-vision', 'xtls-rprx-vision-udp443'):
+            raise UnsupportedProfile('unsupported VLESS flow')
+        settings['flow'] = options['flow']
+    stream = _stream(options)
+    if stream['security'] == 'none':
+        raise UnsupportedProfile('VLESS without TLS or Reality')
+    label = ''.join(c for c in profile.label if c.isprintable())[:80] or host
+    outbound = {'protocol': 'vless', 'settings': settings, 'streamSettings': stream}
+    # Preserve existing URI-based IDs and make JSON IDs insensitive to formatting.
+    identity = original or json.dumps([label, outbound], sort_keys=True)
+    return Node(hashlib.sha256(identity.encode()).hexdigest()[:12], label, 'vless', outbound)
 
 
 def parse_link(link):
@@ -223,19 +259,11 @@ def parse_link(link):
         query = _query(parsed)
         label = urllib.parse.unquote(parsed.fragment) or host
         if proto == 'vless':
-            if query.get('encryption', 'none') != 'none':
-                raise ValueError('unsupported encryption')
-            user = {'id': secret, 'encryption': 'none'}
-            if query.get('flow'):
-                user['flow'] = query['flow']
-            settings = {'address': host, 'port': port, **user}
-        else:
-            settings = {'address': host, 'port': port, 'password': secret}
+            return _vless_node(xray_profiles.Vless(host, port, secret, label, query), link.strip())
+        settings = {'address': host, 'port': port, 'password': secret}
     if not host or not port or not 1 <= port <= 65535 or not secret or len(host) > 253 or len(secret) > 1024:
         raise ValueError('invalid endpoint')
     stream = _stream(query)
-    if proto == 'vless' and stream['security'] == 'none':
-        raise ValueError('unencrypted vless not supported')
     if proto == 'trojan' and stream['security'] == 'none':
         stream = _stream({**query, 'security': 'tls'})
     if proto == 'ss' and stream['network'] != 'tcp':
@@ -245,34 +273,58 @@ def parse_link(link):
                 {'protocol': 'shadowsocks' if proto == 'ss' else proto, 'settings': settings, 'streamSettings': stream})
 
 
-def parse_subscription(text):
-    text = text.strip()
+def _subscription_entries(text):
+    text = text.strip().lstrip('\ufeff').strip()
     if not text:
         raise ImportErrorSafe('Subscription is empty.')
+    if text.startswith('#'):
+        text = '\n'.join(line for line in text.splitlines() if not line.lstrip().startswith('#')).strip()
+    if not text.startswith(('{', '[', '<')) and '://' not in text:
+        try:
+            text = _base64(''.join(text.split())).decode('utf-8-sig').strip()
+        except (ValueError, UnicodeError) as exc:
+            raise ImportErrorSafe('Expected an Xray JSON subscription or a list of proxy links.') from exc
     if text.lower().startswith(('<html', '<!doctype html')):
         raise ImportErrorSafe('The link returned a web page. Copy the full subscription URL for your Xray client.')
-    if '://' not in text:
+    if text.startswith(('{', '[')):
         try:
-            text = _base64(''.join(text.split())).decode('utf-8-sig')
-        except (ValueError, UnicodeError) as exc:
-            raise ImportErrorSafe('Expected a base64 or plain-text URI subscription.') from exc
-    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith('#')]
-    if len(lines) > 500:
-        raise ImportErrorSafe('Subscription contains too many entries.')
+            yield from xray_profiles.entries(text)
+        except (ValueError, RecursionError) as exc:
+            raise ImportErrorSafe('The subscription contains invalid or incomplete JSON.') from exc
+    else:
+        for line in text.splitlines():
+            line = line.strip()
+            if line and not line.startswith('#'):
+                yield line
+
+
+def parse_subscription(text):
     nodes, seen = [], set()
-    for line in lines:
+    count = 0
+    reasons = Counter()
+    for count, entry in enumerate(_subscription_entries(text), 1):
+        if count > 500:
+            raise ImportErrorSafe('Subscription contains too many entries.')
+        if entry is None:
+            reasons['missing or invalid VLESS outbound in JSON'] += 1
+            continue
         try:
-            node = parse_link(line)
+            node = parse_link(entry) if isinstance(entry, str) else _vless_node(entry)
+        except UnsupportedProfile as exc:
+            reasons[str(exc)] += 1
+            continue
         except (ValueError, KeyError, TypeError, IndexError, OverflowError):
+            reasons['malformed or unsupported link'] += 1
             continue
         if node.id not in seen:
             nodes.append(node)
             seen.add(node.id)
-    if len(nodes) > MAX_NODES:
-        raise ImportErrorSafe(f'Subscription has more than {MAX_NODES} supported servers.')
+            if len(nodes) > MAX_NODES:
+                raise ImportErrorSafe(f'Subscription has more than {MAX_NODES} supported servers.')
     if not nodes:
-        raise ImportErrorSafe('No supported servers found (VLESS, VMess, Trojan, Shadowsocks).')
-    return nodes, len(lines) - len(nodes)
+        detail = ', '.join(f'{total} × {reason}' for reason, total in reasons.most_common(3))
+        raise ImportErrorSafe('No supported locations found. ' + (detail or 'The subscription has no entries.'))
+    return nodes, count - len(nodes)
 
 
 PRIVATE_RANGES = ['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',

@@ -15,7 +15,7 @@ RUN set -eux; \
 FROM python:3.12-slim
 COPY --from=xray /usr/local/bin/xray /usr/local/bin/xray
 WORKDIR /app
-COPY app.py dashboard_auth.py sharing.py gateway.py service.py lan_preview.py lab_app.py lab_index.html index.html docker-entrypoint.py ./
+COPY app.py dashboard_auth.py sharing.py gateway.py xray_profiles.py service.py lan_preview.py lab_app.py lab_index.html index.html docker-entrypoint.py ./
 COPY cloud/style.css cloud/orbit.svg ./cloud/
 RUN chmod -R a+rX /app && groupadd -g 10001 gateway && useradd -u 10001 -g gateway -d /data gateway
 USER gateway
