@@ -1,6 +1,6 @@
 # XraySubProxy
 
-A local Xray-core gateway for sharing an HTTPS subscription across devices. Paste a provider subscription URL into the dashboard; each supported server becomes an **authenticated SOCKS5 endpoint on its own port**. Multiple clients can connect to the **same port and location concurrently**. Xray-core handles traffic directly; the Python dashboard is not on the data path.
+A local Xray-core gateway for sharing HTTPS subscriptions across devices. Paste one or more provider subscription URLs into the dashboard; each supported server becomes an **authenticated SOCKS5 endpoint on its own port**. Multiple clients can connect to the **same port and location concurrently**. Xray-core handles traffic directly; the Python dashboard is not on the data path.
 
 ## Docker Desktop and isolated Docker hosts
 
@@ -34,6 +34,16 @@ Install the [official Xray-core binary](https://github.com/XTLS/Xray-core/releas
 
 By default SOCKS listeners bind to loopback and start at port 11080; `--base-port` changes this. The gateway imports up to 48 locations on consecutive ports. The password persists across restarts once a subscription has been imported. Xray's temporary config contains provider credentials, is created with owner-only permissions, and is deleted on shutdown. Never expose SOCKS directly to the public Internet: SOCKS authentication is **not encrypted on the LAN**. Use a trusted network or an encrypted tunnel for remote clients. The program validates the bind address but does not enforce firewall subnet rules.
 
+## Multiple subscriptions
+
+In **Overview**, paste several full HTTPS URLs at once (one per line) or use **Add another URL**. Importing adds to the saved list by default. URLs stay masked. Device registration and plain VLESS options apply to every link in that batch; add links separately for different options. A batch must fit the 32 KiB request limit and the combined 48-location limit. If any link fails, the gateway keeps the previous list. Provider-side registrations cannot be undone.
+
+**Locations** shows each subscription number. In **Routing**, select the subscription, check its ports, edit the rules and click **Apply rules** before switching. Rules cover only its SOCKS listeners and corresponding shared VLESS users. New subscriptions start with no rules; the primary retains existing rules and shared profile IDs. Identical locations in different subscriptions get separate ports and sharing identities. Sharing still publishes **all** locations.
+
+Refresh uses one schedule. A failed provider fetch keeps that subscription’s last working list while others update. If the combined result exceeds capacity or Xray fails, the entire change is rejected. **Recheck ports after changes**: ports are assigned consecutively and can move between subscriptions when lists change. Remove additional subscriptions in **Routing** before switching to manual profiles. Switching from manual profiles to URLs replaces those profiles.
+
+The authenticated dashboard API accepts `{"urls":["https://one.example/sub","https://two.example/sub"]}` on `POST /api/import`. The original `url` field still replaces the primary only. Use a `subscriptions[].id` from `/api/status` as `subscription` alongside `routes` on `POST /api/settings` (defaults to primary), or on `POST /api/remove` for an additional subscription. Status never returns saved URLs.
+
 ## Subscription formats
 
 Paste the full provider HTTPS URL in **Overview**. The importer recognizes both plain and Base64 versions of these formats.
@@ -66,7 +76,7 @@ Plain VLESS can expose credentials, destinations and unencrypted application dat
 
 The importer skips unsupported entries, counts duplicates and rejects feeds with more than 48 supported locations. HTTPS responses are limited to 2 MiB to accommodate multi-location JSON. The importer verifies certificates, pins each resolved address and follows up to four HTTPS redirects. The status endpoint omits the provider URL and passwords.
 
-For example, paste `https://provider.example:8443/sub/your-token?format=vless` with your provider’s actual hostname and private path. The gateway saves the original link for refreshes. No domain list or Docker restart is needed to change providers. Importing a new subscription replaces the previous one after validation.
+For example, paste `https://provider.example:8443/sub/your-token?format=vless` with your provider’s actual hostname and private path. The gateway saves the original link for refreshes. No domain list or Docker restart is needed to change providers. Use **Replace primary link** to change the original URL while keeping its rules.
 
 Only import trusted links. The gateway tries public DNS answers first. Some VPNs return synthetic addresses in `240.0.0.0/4` that work only through the VPN. The importer accepts these DNS mappings for HTTPS hostnames, including redirects, and verifies the certificate against the hostname. Keep the original hostname and private path in the link. The gateway needs access to the same VPN route.
 
@@ -78,7 +88,7 @@ Run tests: `python3 -m unittest discover -p 'test*.py'` and `python3 tests.py`. 
 
 ## Manage traffic
 
-- **Routing:** Add up to 100 rules, reorder them and apply. Adding the same target again changes its action. The first match wins for all listeners. Proxy preserves the client's selected port; unmatched traffic also uses that proxy. Block drops a connection. Direct uses the gateway's own connection and DNS, revealing its IP. Xray's Direct firewall rejects common private and loopback ranges; also enforce egress restrictions on the host. Use the pinned Xray version for firewall support. Only configure trusted providers and clients.
+- **Routing:** Add up to 100 rules per subscription, reorder them and apply. Adding the same target again changes its action. The first match wins for all listeners. Proxy preserves the client's selected port; unmatched traffic also uses that proxy. Block drops a connection. Direct uses the gateway's own connection and DNS, revealing its IP. Xray's Direct firewall rejects common private and loopback ranges; also enforce egress restrictions on the host. Use the pinned Xray version for firewall support. Only configure trusted providers and clients.
 - **Matching:** `example.org` includes subdomains. Enable remote DNS (SOCKS5h) in clients to send names. IPv4/IPv6 addresses and CIDRs match IP requests, not domain lookups. No URL inspection, DNS interception or system-wide routing. Rules persist across subscription replacements. Applying changed rules restarts Xray and disconnects clients.
 - **Requests:** Start capture to see the last 200 Xray connection decisions (not HTTP requests or delivery results). Filter by destination, port or action. Create a rule from a row, add it and apply. Capture is shared by local operators; obtain client consent. Xray stdout is drained privately, not saved. Stop erases the buffer; restarting the service also disables capture. Saved rules, unlike captured events, go to disk.
 - **Updates:** The console polls every three seconds. Saving a subscription refresh interval overrides the startup default across restarts. Each startup, completed refresh or interval change schedules the next attempt. This updates the subscription, not the software or container.

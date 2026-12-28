@@ -266,9 +266,11 @@ class Node:
     label: str
     protocol: str
     outbound: dict
+    subscription: str = "primary"
+    routes: list | None = None
 
     def summary(self, port):
-        result = {'id': self.id, 'label': self.label, 'protocol': self.protocol, 'port': port}
+        result = {'id': self.id, 'subscription': self.subscription, 'label': self.label, 'protocol': self.protocol, 'port': port}
         if self.protocol == 'vless':
             stream = self.outbound['streamSettings']
             security = stream['security']
@@ -454,35 +456,31 @@ def validate_routes(routes):
 
 def build_config(nodes, bind, base_port, password, routes=(), share_key=None, share_bind='127.0.0.1'):
     inbounds, outbounds, rules = [], [], []
-    for route in routes:
-        target, action = route['target'], route['action']
-        try:
-            ipaddress.ip_network(target)
-            match = {'ip': [target]}
-        except ValueError:
-            match = {'domain': ['domain:' + target]}
-        if action == 'proxy':
-            for i in range(len(nodes)):
-                tag = f'location-{i}'
-                rules.append({'type': 'field', **match, 'inboundTag': [tag], 'outboundTag': tag})
-        else:
-            rules.append({'type': 'field', **match, 'outboundTag': action})
+
+    def add_rule(index, outbound, **match):
+        rule = {'type': 'field', **match, 'outboundTag': outbound}
+        rules.append({**rule, 'inboundTag': [f'location-{index}']})
+        if share_key:
+            rules.append({**rule, 'inboundTag': ['shared'], 'user': [f'exit-{index}@gateway.local']})
+
     for i, node in enumerate(nodes):
         tag = f'location-{i}'
+        for route in (routes if node.routes is None else node.routes):
+            target, action = route['target'], route['action']
+            try:
+                ipaddress.ip_network(target)
+                match = {'ip': [target]}
+            except ValueError:
+                match = {'domain': ['domain:' + target]}
+            add_rule(i, tag if action == 'proxy' else action, **match)
         inbounds.append({'tag': tag, 'listen': bind, 'port': base_port + i, 'protocol': 'socks',
                          'settings': {'auth': 'password', 'users': [{'user': 'proxy', 'pass': password}], 'udp': False}})
         outbounds.append({'tag': tag, **node.outbound})
-        rules.append({'type': 'field', 'inboundTag': [tag], 'outboundTag': tag})
+        add_rule(i, tag)
     if share_key:
         inbounds.append(sharing.inbound(nodes, share_key, share_bind))
-        expanded = []
-        for rule in rules:
-            expanded.append(rule)
-            if 'inboundTag' in rule:
-                index = rule['outboundTag'].split('-')[1]
-                expanded.append({**rule, 'inboundTag': ['shared'], 'user': [f'exit-{index}@gateway.local']})
-        rules = expanded + [{'type': 'field', 'inboundTag': ['shared'], 'outboundTag': 'block'}]
-    if routes or share_key:
+        rules.append({'type': 'field', 'inboundTag': ['shared'], 'outboundTag': 'block'})
+    if routes or share_key or any(node.routes for node in nodes):
         outbounds.extend([{'tag': 'block', 'protocol': 'blackhole'},
                           {'tag': 'direct', 'protocol': 'freedom', 'settings': {'firewall': [
                               {'action': 'block', 'ip': PRIVATE_RANGES, 'delay': 0}]}}])
@@ -542,9 +540,20 @@ class Gateway:
         self.config_path = None
         self.lock = threading.Lock()
 
-    def replace(self, text, routes=None, share_key=None, *, allow_plain=False):
+    def replace(self, text, routes=None, share_key=None, *, allow_plain=False, additional=()):
         routes = self.routes if routes is None else routes
         nodes, skipped = parse_subscription(text, allow_plain=allow_plain)
+        for source in additional:
+            extra, ignored = parse_subscription(source.text, allow_plain=source.options.allow_plain)
+            if len(nodes) + len(extra) > MAX_NODES:
+                raise ImportErrorSafe(f'Use at most {MAX_NODES} locations across all subscriptions.')
+            for node in extra:
+                # The same upstream can belong to two different sharing policies.
+                node.id = source.id + '-' + node.id
+                node.subscription = source.id
+                node.routes = source.routes
+            nodes.extend(extra)
+            skipped += ignored
         config = build_config(nodes, self.bind, self.base_port, self.password, routes, share_key, self.share_bind)
         with self.lock:
             # Stop the previous listener before binding the same ports. Restore it on failure.

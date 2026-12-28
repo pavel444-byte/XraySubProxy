@@ -104,7 +104,7 @@ class Panel(BaseHTTPRequestHandler):
                 return self.respond(200, self.server.gateway.refresh())
             except ImportErrorSafe as exc:
                 return self.respond(400, {'error': str(exc)})
-        if self.path not in ('/api/import', '/api/profiles', '/api/settings', '/api/activity', '/api/share'):
+        if self.path not in ('/api/import', '/api/remove', '/api/profiles', '/api/settings', '/api/activity', '/api/share'):
             return self.respond(404, {'error': 'Not found'})
         try:
             size = int(self.headers.get('Content-Length', '0'))
@@ -126,6 +126,14 @@ class Panel(BaseHTTPRequestHandler):
                 return self.respond(200, activity.snapshot())
             if self.path == '/api/profiles':
                 result = self.server.gateway.import_profiles(data['profiles'], allow_plain=data.get('allow_plain', False))
+                return self.respond(200, result)
+            if self.path == '/api/remove':
+                return self.respond(200, self.server.gateway.remove(data['subscription']))
+            if 'urls' in data:
+                if 'url' in data:
+                    raise ValueError
+                result = self.server.gateway.import_urls(data['urls'], allow_plain=data.get('allow_plain', False),
+                                                         register_device=data.get('register_device', False))
                 return self.respond(200, result)
             url = data['url']
             if not isinstance(url, str):

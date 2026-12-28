@@ -249,6 +249,16 @@ form input[type="password"] {
   color: var(--blue);
   border-color: var(--blue);
 }
+#links input {
+  width: 100%;
+}
+#links .actions {
+  margin: 8px 0;
+}
+#replace-option {
+  margin-left: 8px;
+}
+#url-source,
 #profile-source {
   flex: 0 0 100%;
   min-width: 0;

@@ -6,11 +6,11 @@ import stat
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from sharing import check_routes, feed_path, links
-from gateway import (MAX_BYTES, Gateway, ImportErrorSafe, NoLocations, ProviderPlaceholder,
+from gateway import (MAX_BYTES, MAX_NODES, parse_subscription, Gateway, ImportErrorSafe, NoLocations, ProviderPlaceholder,
                      fetch_subscription, validate_routes)
 
 
@@ -19,6 +19,34 @@ class ImportOptions:
     allow_plain: bool = False
     happ: bool = False
     register_device: bool = False
+
+
+@dataclass(frozen=True)
+class Subscription:
+    id: str
+    url: str | None
+    text: str | None
+    updated_at: int | None
+    routes: list
+    options: ImportOptions
+
+    @classmethod
+    def load(cls, data):
+        options = ImportOptions(data.get('allow_plain') is True, data.get('happ') is True,
+                                data.get('register_device') is True)
+        return cls(data.get('id', 'primary'), data.get('url'), data.get('text'), data.get('updated_at'),
+                   validate_routes(data.get('routes', [])), options)
+
+    def saved(self):
+        return dict(id=self.id, url=self.url, text=self.text, updated_at=self.updated_at,
+                    routes=self.routes, **asdict(self.options))
+
+    def summary(self):
+        return dict(id=self.id, updated_at=self.updated_at, routes=self.routes,
+                    register_device=self.options.register_device)
+
+    def config(self):
+        return self.id, self.text, self.routes, self.options.allow_plain
 
 
 class StateStore:
@@ -82,14 +110,9 @@ class Service:
         saved = self.store.read() or {}
         self.gateway = Gateway(bind, base_port, xray, share_bind)
         self.gateway.password = saved.get('password') or secrets.token_hex(24)
-        self.url = saved.get('url')
-        self.text = saved.get('text')
-        self.options = ImportOptions(saved.get('allow_plain') is True, saved.get('happ') is True,
-                                     saved.get('register_device') is True)
-        self.updated_at = saved.get('updated_at')
+        self.sources = [Subscription.load(saved), *(Subscription.load(item) for item in saved.get('additional', []))]
         self.lock = threading.RLock()
         self.update_lock = threading.Lock()
-        self.routes = validate_routes(saved.get('routes', []))
         self.gateway.routes = self.routes
         self.domain = domain
         self.share_key = saved.get('share_key') if domain and domain == saved.get('domain') else None
@@ -99,37 +122,68 @@ class Service:
         self.last_error = None
         self.schedule()
 
+    @property
+    def url(self):
+        return self.sources[0].url
+
+    @url.setter
+    def url(self, value):
+        self.sources[0] = replace(self.sources[0], url=value)
+
+    @property
+    def text(self):
+        return self.sources[0].text
+
+    @text.setter
+    def text(self, value):
+        self.sources[0] = replace(self.sources[0], text=value)
+
+    @property
+    def routes(self):
+        return self.sources[0].routes
+
+    @property
+    def options(self):
+        return self.sources[0].options
+
+    @property
+    def updated_at(self):
+        return self.sources[0].updated_at
+
     def schedule(self):
         minutes = self.interval or self.default_minutes
         self.next_refresh = int(time.time()) + minutes * 60 if self.url else None
 
     def restore(self):
         if self.text:
-            self.gateway.replace(self.text, self.routes, self.share_key, allow_plain=self.options.allow_plain)
+            self._activate(self.sources, self.share_key)
+
+    def _activate(self, sources, key):
+        first = sources[0]
+        extra = {'additional': sources[1:]} if len(sources) > 1 else {}
+        self.gateway.replace(first.text, first.routes, key, allow_plain=first.options.allow_plain, **extra)
 
     def status(self):
         with self.lock:
             result = self.gateway.status()
-            result.update(domain=self.domain, sharing=bool(self.share_key),
+            result.update(subscriptions=[source.summary() for source in self.sources],
+                          domain=self.domain, sharing=bool(self.share_key),
                           subscription_saved=bool(self.text), manual=bool(self.text and not self.url),
                           register_device=self.options.register_device, updated_at=self.updated_at,
                           refresh_error=self.last_error, routes=self.routes,
                           minutes=self.interval or self.default_minutes, next_refresh=self.next_refresh)
             return result
 
-    def apply(self, url, text, updated_at, routes, interval, key, options=None):
+    def apply(self, sources, interval, key):
         with self.lock:
-            options = options or self.options
-            changed = text and (text != self.text or routes != self.routes or key != self.share_key
-                                or options.allow_plain != self.options.allow_plain
-                                or not self.gateway.status()['running'])
+            changed = sources[0].text and (
+                [s.config() for s in sources] != [s.config() for s in self.sources]
+                or key != self.share_key or not self.gateway.status()['running'])
             if changed:
-                self.gateway.replace(text, routes, key, allow_plain=options.allow_plain)
+                self._activate(sources, key)
             try:
-                self.store.write(dict(url=url, text=text, updated_at=updated_at, routes=routes,
+                self.store.write(dict(**sources[0].saved(), additional=[s.saved() for s in sources[1:]],
                                       interval=interval, domain=self.domain, share_key=key,
-                                      allow_plain=options.allow_plain, happ=options.happ,
-                                      register_device=options.register_device,
                                       password=self.gateway.password))
             except OSError as exc:
                 if changed:
@@ -140,9 +194,7 @@ class Service:
                         self.gateway.nodes = []
                         self.gateway.routes = self.routes
                 raise ImportErrorSafe('Could not save state. Check storage permissions and space.') from exc
-            self.url, self.text, self.updated_at = url, text, updated_at
-            self.routes, self.interval, self.share_key = routes, interval, key
-            self.options = options
+            self.sources, self.interval, self.share_key = sources, interval, key
 
     def share(self, command, node_id=None):
         if command == 'check':
@@ -165,28 +217,77 @@ class Service:
             if command not in ('enable', 'rotate', 'revoke') or (command == 'enable') == bool(self.share_key):
                 raise ImportErrorSafe('Invalid sharing command. Reload the dashboard.')
             key = None if command == 'revoke' else secrets.token_hex(32)
-            self.apply(self.url, self.text, self.updated_at, self.routes, self.interval, key)
+            self.apply(self.sources, self.interval, key)
             return self.status()
+
+    def _index(self, source_id):
+        for i, source in enumerate(self.sources):
+            if source.id == source_id:
+                return i
+        raise ImportErrorSafe('Unknown subscription. Reload the dashboard.')
 
     def configure(self, settings):
         with self.update_lock, self.lock:
-            if not settings or settings.keys() - {'routes', 'minutes'}:
+            if not settings or settings.keys() - {'routes', 'minutes', 'subscription'} or (
+                    'subscription' in settings and 'routes' not in settings):
                 raise ImportErrorSafe('Expected routes or refresh interval.')
-            routes = validate_routes(settings['routes']) if 'routes' in settings else self.routes
+            sources = self.sources.copy()
+            if 'routes' in settings:
+                i = self._index(settings.get('subscription', 'primary'))
+                sources[i] = replace(sources[i], routes=validate_routes(settings['routes']))
             interval = settings.get('minutes', self.interval)
             if 'minutes' in settings and (type(interval) is not int or not 5 <= interval <= 1440):
                 raise ImportErrorSafe('Choose a refresh interval of 5–1440 minutes.')
             reschedule = interval != self.interval
-            self.apply(self.url, self.text, self.updated_at, routes, interval, self.share_key)
+            self.apply(sources, interval, self.share_key)
             if reschedule:
                 self.schedule()
             return self.status()
 
-    def import_url(self, url, *, allow_plain=False, register_device=False):
+    def remove(self, source_id):
+        with self.update_lock, self.lock:
+            i = self._index(source_id)
+            if not i:
+                raise ImportErrorSafe('Replace the primary subscription instead.')
+            self.apply(self.sources[:i] + self.sources[i+1:], self.interval, self.share_key)
+            return self.status()
+
+    def import_url(self, url, **options):
+        return self.import_urls([url], append=False, **options)
+
+    def import_urls(self, urls, *, append=True, allow_plain=False, register_device=False):
         if type(allow_plain) is not bool or type(register_device) is not bool:
             raise ImportErrorSafe('Invalid subscription options.')
+        if not isinstance(urls, list) or not urls or not all(isinstance(u, str) and u.strip() for u in urls):
+            raise ImportErrorSafe('Enter one or more HTTPS subscription URLs.')
+        urls = [u.strip() for u in urls]
         with self.update_lock:
-            return self._import(url, ImportOptions(allow_plain=allow_plain, register_device=register_device))
+            keep_primary = append and bool(self.url)
+            existing = self.sources if keep_primary else self.sources[1:]
+            if len(existing) + len(urls) > MAX_NODES:
+                raise ImportErrorSafe(f'Use at most {MAX_NODES} subscriptions.')
+            if len(set(urls)) != len(urls) or any(s.url in urls for s in existing):
+                raise ImportErrorSafe('Each subscription URL can appear only once.')
+            sources = self.sources.copy()
+            options = ImportOptions(allow_plain=allow_plain, register_device=register_device)
+            for i, url in enumerate(urls):
+                primary = not keep_primary and i == 0
+                source = sources[0] if primary else Subscription(secrets.token_hex(8), None, None, None, [], options)
+                try:
+                    imported = self._fetch(replace(source, url=url, options=options))
+                except ImportErrorSafe as exc:
+                    if len(urls) == 1:
+                        raise
+                    raise ImportErrorSafe(f'Link {i+1}: {exc}') from exc
+                if primary:
+                    sources[0] = imported
+                else:
+                    sources.append(imported)
+            with self.lock:
+                self.apply(sources, self.interval, self.share_key)
+                self.last_error = None
+                self.schedule()
+                return self.status()
 
     def import_profiles(self, text, *, allow_plain=False):
         if not isinstance(text, str) or type(allow_plain) is not bool or not text.strip():
@@ -194,46 +295,59 @@ class Service:
         if len(text.encode('utf-8')) > MAX_BYTES:
             raise ImportErrorSafe('Profiles exceed 2 MiB.')
         with self.update_lock, self.lock:
-            self.apply(None, text, int(time.time()), self.routes, self.interval, self.share_key,
-                       ImportOptions(allow_plain=allow_plain))
+            if len(self.sources) > 1:
+                raise ImportErrorSafe('Remove additional subscriptions before switching to manual profiles.')
+            source = replace(self.sources[0], url=None, text=text, updated_at=int(time.time()),
+                             options=ImportOptions(allow_plain=allow_plain))
+            self.apply([source], self.interval, self.share_key)
             self.last_error = None
             self.schedule()
             return self.status()
 
-    def _import(self, url, options):
+    def _fetch(self, source):
+        url, options = source.url, source.options
         # Only negotiate a different format after a successful HTTP response with
         # no usable locations. Do not retry authentication, network or Xray errors.
         device_key = self.store.device_key() if options.register_device else None
         for happ in (options.happ, not options.happ):
             text = fetch_subscription(url, happ=happ, device_key=device_key)
-            with self.lock:
-                try:
-                    self.apply(url, text, int(time.time()), self.routes, self.interval, self.share_key,
-                               ImportOptions(options.allow_plain, happ, options.register_device))
-                except NoLocations as exc:
-                    if happ == options.happ:
-                        continue
-                    if isinstance(exc, ProviderPlaceholder):
-                        action = ('Check the subscription and available devices in your provider account.'
-                                  if options.register_device else
-                                  'If your plan allows another device, select Register this gateway and retry.')
-                        raise ProviderPlaceholder(f'{exc} {action} You can also import exported profiles.') from exc
-                    raise
-                self.last_error = None
-                self.schedule()
-                return self.status()
+            try:
+                parse_subscription(text, allow_plain=options.allow_plain)
+            except NoLocations as exc:
+                if happ == options.happ:
+                    continue
+                if isinstance(exc, ProviderPlaceholder):
+                    action = ('Check the subscription and available devices in your provider account.'
+                              if options.register_device else
+                              'If your plan allows another device, select Register this gateway and retry.')
+                    raise ProviderPlaceholder(f'{exc} {action} You can also import exported profiles.') from exc
+                raise
+            return replace(source, text=text, updated_at=int(time.time()), options=replace(options, happ=happ))
 
     def refresh(self):
         with self.update_lock:
             if not self.url:
                 raise ImportErrorSafe('Import a subscription first.')
-            try:
-                return self._import(self.url, self.options)
-            except ImportErrorSafe as exc:
-                with self.lock:
+            sources, errors = [], []
+            for i, source in enumerate(self.sources, 1):
+                try:
+                    sources.append(self._fetch(source))
+                except ImportErrorSafe as exc:
+                    sources.append(source)
+                    errors.append(exc if len(self.sources) == 1 else ImportErrorSafe(f'Subscription {i}: {exc}'))
+            with self.lock:
+                try:
+                    if len(errors) < len(sources):
+                        self.apply(sources, self.interval, self.share_key)
+                    self.last_error = ' '.join(map(str, errors)) or None
+                    if len(errors) == len(sources):
+                        raise errors[0] if len(errors) == 1 else ImportErrorSafe(self.last_error)
+                except ImportErrorSafe as exc:
                     self.last_error = str(exc)
+                    raise
+                finally:
                     self.schedule()
-                raise
+                return self.status()
 
     def run_refresh_loop(self, stop):
         while not stop.wait(1):

@@ -189,6 +189,33 @@ class DashboardTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_batch_import_and_scoped_settings(self):
+        headers = {'Origin': f'http://127.0.0.1:{self.server.server_port}', 'Content-Type': 'application/json'}
+
+        def post(path, data, expected=200):
+            status, body = self.get('/api/' + path, 'POST', headers, json.dumps(data))
+            self.assertEqual(status, expected)
+            return json.loads(body)
+
+        urls = ['https://one.example/private-token', 'https://two.example/private-token']
+        rules = [{'action': 'block', 'target': 'example.org'}]
+        post('import', {'urls': ['http://one.example']}, 400)
+        with patch('service.fetch_subscription', return_value=VLESS), patch('gateway.Gateway._start'):
+            for invalid in ([], urls[0], [None], urls * 2):
+                post('import', {'urls': invalid}, 400)
+            status = post('import', {'urls': urls})
+            self.assertNotIn('private-token', json.dumps(status))
+            first, second = status['subscriptions']
+            self.assertEqual([node['subscription'] for node in status['nodes']], [first['id'], second['id']])
+            self.assertEqual(len({n['id'] for n in status['nodes']}), 2)
+            post('settings', {'subscription': second['id'], 'routes': rules})
+            status = post('import', {'url': 'https://new.example'})
+            self.assertEqual([s['routes'] for s in status['subscriptions']], [[], rules])
+            post('import', {'urls': [urls[1]]}, 400)
+            status = post('remove', {'subscription': second['id']})
+            self.assertEqual(len(status['nodes']), 1)
+            post('settings', {'subscription': second['id'], 'routes': rules}, 400)
+
     def test_management(self):
         def post(path, data):
             headers = {'Origin': f'http://127.0.0.1:{self.server.server_port}', 'Content-Type': 'application/json'}
@@ -236,6 +263,52 @@ class DashboardTests(unittest.TestCase):
 
 
 class PersistenceTests(unittest.TestCase):
+    def test_legacy_upgrade_and_scoped_routes_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory, patch('gateway.Gateway._start') as start:
+            def load():
+                return service.Service('127.0.0.1', 11080, 'unused', directory, domain='vpn.example.org')
+
+            block = [{'target': 'example.org', 'action': 'block'}]
+            direct = [{'target': 'example.org', 'action': 'direct'}]
+            service.StateStore(directory).write(dict(text=VLESS, url='https://one.example', routes=block))
+            instance = load()
+            with patch('service.fetch_subscription', return_value=VLESS):
+                result = instance.import_urls(['https://two.example'])
+            second = result['subscriptions'][1]['id']
+            instance.configure({'subscription': second, 'routes': direct})
+            instance.share('enable')
+            restored = load()
+            restored.restore()
+            config = start.call_args.args[0]
+            self.assertEqual([n['port'] for n in restored.status()['nodes']], [11080, 11081])
+            self.assertEqual(len({u['id'] for u in config['inbounds'][-1]['settings']['users']}), 2)
+            decisions = [(r['inboundTag'], r.get('user'), r['outboundTag'])
+                         for r in config['routing']['rules'] if 'domain' in r]
+            self.assertEqual(decisions, [
+                (['location-0'], None, 'block'), (['shared'], ['exit-0@gateway.local'], 'block'),
+                (['location-1'], None, 'direct'), (['shared'], ['exit-1@gateway.local'], 'direct')])
+            with patch('service.fetch_subscription', side_effect=[gateway.ImportErrorSafe('offline'), TROJAN]):
+                result = restored.refresh()
+            self.assertIn('Subscription 1: offline', result['refresh_error'])
+            self.assertEqual([n['protocol'] for n in result['nodes']], ['vless', 'trojan'])
+            self.assertEqual([s['routes'] for s in result['subscriptions']], [block, direct])
+
+    def test_batch_failure_and_combined_limit_are_atomic(self):
+        with tempfile.TemporaryDirectory() as directory, patch('gateway.Gateway._start') as start:
+            instance = service.Service('127.0.0.1', 11080, 'unused', directory)
+            with patch('service.fetch_subscription', return_value=VLESS):
+                instance.import_url('https://one.example')
+            before = instance.store.read()
+            with patch('service.fetch_subscription', side_effect=[TROJAN, gateway.ImportErrorSafe('offline')]):
+                with self.assertRaisesRegex(gateway.ImportErrorSafe, 'Link 2'):
+                    instance.import_urls(['https://two.example', 'https://three.example'])
+            with patch('service.fetch_subscription', return_value=VLESS + '\n' + TROJAN), patch('gateway.MAX_NODES', 2):
+                with self.assertRaisesRegex(gateway.ImportErrorSafe, 'across all'):
+                    instance.import_urls(['https://two.example'])
+            self.assertEqual(instance.store.read(), before)
+            self.assertEqual(len(instance.status()['nodes']), 1)
+            start.assert_called_once()
+
     def test_scheduled_refresh(self):
         with tempfile.TemporaryDirectory() as directory:
             instance = service.Service('127.0.0.1', 11080, 'xray', directory)
@@ -316,10 +389,11 @@ class XrayTests(unittest.TestCase):
                 client_port = client_sock.getsockname()[1]
             instance = service.Service('127.0.0.1', base_port, os.environ['XRAY_BIN'], directory,
                                        domain='vpn.example.org')
-            text = VLESS + '\n' + TROJAN
-            with patch.object(sharing, 'WS_PORT', ws_port), patch('service.fetch_subscription', return_value=text):
+            with patch.object(sharing, 'WS_PORT', ws_port), patch('service.fetch_subscription', side_effect=[VLESS, TROJAN]):
                 try:
-                    instance.import_url('https://provider.example/sub')
+                    result = instance.import_urls(['https://provider.example/sub', 'https://two.example/sub'])
+                    instance.configure({'subscription': result['subscriptions'][1]['id'],
+                                        'routes': [{'target': 'policy.test', 'action': 'block'}]})
                     instance.share('enable')
                     url = instance.share('copy')['url']
                     feed = app.ThreadingHTTPServer(('127.0.0.1', 0), sharing.Feed)
@@ -383,6 +457,10 @@ class XrayTests(unittest.TestCase):
                             self.assertTrue(attempt(profile, expected))
                             event = instance.gateway.activity.snapshot()['events'][0]
                             self.assertEqual((event['listener'], event['exit_port']), ('HTTPS', base_port + i))
+                        for profile, action in zip(parsed, ('proxy', 'block')):
+                            instance.gateway.activity.manage('clear')
+                            self.assertTrue(attempt(profile, 'policy.test'))
+                            self.assertEqual(instance.gateway.activity.snapshot()['events'][0]['action'], action)
                         instance.share('rotate')
                         self.assertEqual(get(urlsplit(url).path)[0], 404)
                         self.assertFalse(attempt(parsed[0], 'old-profile.test', denied=True))
