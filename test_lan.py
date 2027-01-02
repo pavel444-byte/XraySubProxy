@@ -4,10 +4,8 @@ import concurrent.futures
 import http.client
 import ipaddress
 import json
-import socket
 import threading
 import unittest
-from unittest.mock import patch
 import lab_app as app
 import lan_preview as lan
 
