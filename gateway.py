@@ -548,7 +548,7 @@ class Gateway:
         config = build_config(nodes, self.bind, self.base_port, self.password, routes, share_key, self.share_bind)
         with self.lock:
             # Stop the previous listener before binding the same ports. Restore it on failure.
-            old_nodes, old_skipped = self.nodes, self.skipped
+            old_nodes = self.nodes
             self._stop()
             try:
                 self._start(config)
